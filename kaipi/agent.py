@@ -44,7 +44,7 @@ class Failed(Exception):
 
 
 class Interrupted(Exception):
-    """The user stopped the turn (Esc in the terminal, the canvas's stop button, Ctrl-C).
+    """The user stopped the turn.
     The node is already recorded as aborted when this is raised."""
 
     def __init__(self, node_id: str, usage: Usage) -> None:

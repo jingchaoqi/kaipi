@@ -374,7 +374,7 @@ def test_statusline_dispatch_completion_and_immediate_bar_refresh(
 
     fake.prompt = prompt
     monkeypatch.setattr(tui, "Terminal", lambda s: fake)
-    assert tui.loop(session) == "quit"
+    tui.loop(session)
     assert calls == [True, True]
     completions = tui.SlashCompleter(session).get_completions(Document("/statusl"), CompleteEvent())
     assert [item.text for item in completions] == ["/statusline"]

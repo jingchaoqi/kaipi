@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import os
 import subprocess
 import sys
@@ -13,7 +12,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from kaipi import agent, context, core, server, summarize, views
+from kaipi import agent, context, core, summarize, views
 from kaipi.model import Message, Node, NodeAborted, NodeCreated, ReferenceEdge, Usage
 from kaipi.providers import Reply
 from kaipi.store import Log
@@ -33,7 +32,7 @@ from kaipi import core
 s = core.Session(Path(sys.argv[1]), new=True)
 s.rename('headless session')
 assert core.Session(s.cwd, resume=s.log.path.stem).log.state.name == 'headless session'
-assert not {'kaipi.cli', 'kaipi.tui', 'kaipi.server', 'kaipi.views', 'kaipi.configuration',
+assert not {'kaipi.cli', 'kaipi.tui', 'kaipi.views', 'kaipi.configuration',
             'typer', 'prompt_toolkit'} & sys.modules.keys()
 """,
             str(tmp_path),
@@ -43,20 +42,14 @@ assert not {'kaipi.cli', 'kaipi.tui', 'kaipi.server', 'kaipi.views', 'kaipi.conf
     )
     assert result.returncode == 0, result.stderr
     assert not result.stdout
-    # Canvas must not reach through the CLI even through a local import.
-    tree = ast.parse(Path(server.__file__).read_text())
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom):
-            assert node.module != "kaipi.cli"
-            assert not (node.module == "kaipi" and any(n.name == "cli" for n in node.names))
 
 
-def test_core_cli_and_canvas_apply_the_same_operations(
+def test_core_and_cli_apply_the_same_operations(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(core.Session, "_build", lambda *_: Echo())
     results = []
-    for surface in ("core", "cli", "canvas"):
+    for surface in ("core", "cli"):
         s = core.Session(tmp_path / surface, new=True)
         b = Builder(s.log)
         root = b.node(None, "root")
@@ -67,15 +60,10 @@ def test_core_cli_and_canvas_apply_the_same_operations(
             s.go("N1")
             s.graft("N2", "leaf", [])
             s.rename("shared conversation")
-        elif surface == "cli":
+        else:
             views.cmd_go(s, "N1")
             views.cmd_graft(s, "N2", "leaf", [])
             views.cmd_rename(s, "shared conversation")
-        else:
-            canvas = server.Canvas(s, server.Hub())
-            for command in ("/go N1", "/graft N2 --depth leaf", "/rename shared conversation"):
-                assert not canvas.command(command).startswith("错误：")
-            canvas.request_handoff()
         restored = core.Session(s.cwd, resume=previous.stem)
         results.append(
             (
@@ -90,7 +78,7 @@ def test_core_cli_and_canvas_apply_the_same_operations(
         s.new()
         s.resume(previous.stem)
         assert s.log.path == previous and previous.read_bytes() == before
-    assert results[0] == results[1] == results[2]
+    assert results[0] == results[1]
 
 
 def test_core_owns_busy_stop_and_persistence(tmp_path: Path) -> None:
@@ -192,7 +180,7 @@ def test_completed_event_is_emitted_after_save(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("outcome", ["completed", "aborted", "error"])
-def test_final_event_precedes_next_turn_and_handoff(
+def test_final_event_precedes_next_turn(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str
 ) -> None:
     s = core.Session(tmp_path, new=True)
@@ -201,7 +189,6 @@ def test_final_event_precedes_next_turn_and_handoff(
     if outcome == "error":
         s._provider = None
         monkeypatch.setattr(s, "_build", Mock(side_effect=ValueError("missing provider")))
-    canvas = server.Canvas(s, server.Hub())
     entered, release, attempting = threading.Event(), threading.Event(), threading.Event()
     events: list[str] = []
 
@@ -216,8 +203,6 @@ def test_final_event_precedes_next_turn_and_handoff(
             # Reentrant callbacks may read the result, but cannot change the session.
             with pytest.raises(core.BusyError):
                 s.new()
-            with pytest.raises(core.BusyError):
-                canvas.request_handoff()
             events.append("first:" + ev.kind)
 
     def next_turn() -> None:
@@ -232,7 +217,7 @@ def test_final_event_precedes_next_turn_and_handoff(
         s._provider = Echo()
         second.start()
         assert attempting.wait(5)
-        assert not events and not canvas.handoff
+        assert not events
     finally:
         release.set()
         first.join(5)
@@ -241,8 +226,6 @@ def test_final_event_precedes_next_turn_and_handoff(
     assert not first.is_alive() and not second.is_alive()
     assert events.index("first:" + expected) < events.index("second:start")
     assert events[-1] == "second:completed" and not s.busy
-    canvas.request_handoff()
-    assert canvas.handoff
 
 
 def test_staged_aliases_survive_reload_and_export(tmp_path: Path) -> None:
@@ -251,6 +234,9 @@ def test_staged_aliases_survive_reload_and_export(tmp_path: Path) -> None:
     root = b.node(None, "root")
     side = b.node(root, "side")
     s.go(root)
+    s._provider = Echo()
+    preview = s.preview("N2", [])
+    assert set(preview["sizes"]) == {"leaf", "leaf+summary", "branch"}
     edge = ReferenceEdge(src_id="N2", dst_id="", depth="leaf")
     s.stage([edge])
     assert edge.src_id == "N2"  # do not rewrite the caller's object
@@ -443,31 +429,6 @@ def test_stage_and_graft_reject_the_same_invalid_nodes(tmp_path: Path, target: s
         s.stage([valid, ReferenceEdge(src_id=invalid, dst_id="", depth="leaf")])
     assert str(graft_error.value) == str(stage_error.value)
     assert s.pending == [valid] and s.cursor_path.read_bytes() == before
-
-
-def test_waiting_canvas_turn_is_rejected_after_handoff(tmp_path: Path) -> None:
-    s = core.Session(tmp_path, new=True)
-    canvas = server.Canvas(s, server.Hub())
-    attempting = threading.Event()
-    rejected: list[str] = []
-
-    def submit() -> None:
-        attempting.set()
-        try:
-            canvas.turn("late request")
-        except server.ClosedError:
-            rejected.append("closed")
-
-    with s.lock:
-        worker = threading.Thread(target=submit)
-        worker.start()
-        assert attempting.wait(5)
-        canvas.request_handoff()
-    worker.join(5)
-    assert not worker.is_alive() and rejected == ["closed"]
-    assert not s.busy and not s.log.state.nodes
-    with pytest.raises(server.ClosedError):
-        canvas.command("/rename late request")
 
 
 def test_failed_cursor_save_does_not_reactivate_an_archived_leaf(

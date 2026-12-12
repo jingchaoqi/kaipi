@@ -26,12 +26,12 @@ jobs:
           uv venv /tmp/release-clean
           VIRTUAL_ENV=/tmp/release-clean uv pip install dist/*.whl
           /tmp/release-clean/bin/kaipi --help
-          /tmp/release-clean/bin/python - <<'PYCODE'
+          /tmp/release-clean/bin/python -I - <<'PYCODE'
           from importlib.metadata import version
           from importlib.resources import files
           import os
           assert "v" + version("kaipi") == os.environ["GITHUB_REF_NAME"]
-          for name in ("canvas.html", "pricing.toml"):
+          for name in ("pricing.toml", "locales/messages.json"):
               assert (files("kaipi") / name).is_file(), name
           PYCODE
       - name: Publish packages

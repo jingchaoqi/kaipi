@@ -320,7 +320,7 @@ def test_fifo_across_turns_keeps_unsent_draft_and_attachment(
             return t
 
         monkeypatch.setattr(tui, "Terminal", build)
-        assert tui.loop(session) == "quit"
+        tui.loop(session)
     assert phase == 6 and questions == ["T", "A", "B", "C", "D"]
     assert drafts and set(drafts) == {"[file1]unsent draft"}
     nodes = list(session.log.state.nodes.values())
@@ -397,7 +397,7 @@ def test_failure_pauses_then_resumes_without_failed_context(
             return t
 
         monkeypatch.setattr(tui, "Terminal", build)
-        assert tui.loop(session) == "quit"
+        tui.loop(session)
     assert phase == 5 and paused and all(items == ["A", "B", "C"] for items in paused)
     nodes = list(session.log.state.nodes.values())
     dead = nodes[1]

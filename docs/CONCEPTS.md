@@ -58,9 +58,7 @@ previous read is pending. Image and file markers use separate counters per submi
 draft (`[image1]`, `[image2]`, `[file1]`); removing a marker does not renumber the others.
 A failed read keeps the draft. Command submissions
 with attachments are rejected except `/explore`, which keeps the same attachments.
-The Canvas supports clipboard files, file selection and file drop, with removable
-chips and expanded transcript previews. Invalid/unsupported files are rejected before
-a turn starts; failed requests retain the browser draft.
+The terminal rejects invalid or unsupported attachments before a turn starts.
 
 The four protocol adapters translate image/PDF blocks without silently dropping them.
 Actual media support depends on the selected model/gateway. Plain text request shapes
@@ -68,22 +66,18 @@ stay unchanged. Drafts allow eight originals, 20 MiB per original and 40 MiB tot
 normalized image/PDF payloads allow 5 MiB per block and 10 MiB total. PDFs remain
 bounded at 5 MiB; images allow eight frames per file, sixteen per message, 64 million
 pixels per decoded frame and a 4096-pixel long edge in output. Extracted text is limited
-to 128 KiB per file. The local JSON request cap is 56 MiB. Document archives are bounded
-before extraction; formulas and macros are never executed. A token-authenticated local
-`/api/attachments` endpoint validates/converts drafts and returns summaries and marker kinds
-without creating a node; submission validates again and freezes the same representation.
+to 128 KiB per file. Document archives are bounded before extraction. Formulas and
+macros are never executed.
 
 ### 1.1 Interrupting a turn
 
-Esc in the terminal and the stop button on the canvas do the same thing. The turn ends at
-the next step boundary, and the command it was running is killed with its process group,
-so a 30-second test run stops now rather than in 30 seconds.
+Esc requests a stop at the next step boundary. A running command is killed
+along with its process group.
 
 What the model produced after the user's last input - its text, its tool calls, their
 output - is **discarded from context**: an `aborted` node is never assembled into another
-request. The payload is kept so the user can look at what was thrown away, and both
-surfaces mark the node unmistakably (`[已废弃 · 不进上下文]` in the tree, struck through
-in the warning colour on the canvas).
+request. The log retains its payload and the tree marks the node
+`[已废弃 · 不进上下文]`.
 
 Two things follow. The tokens it burned **are** billed - they were really spent, and a
 ledger that hid them would be lying. And the cursor moves back to the node's **parent**,
@@ -100,16 +94,15 @@ during a wait.
 
 Anything else the provider does - a 401, a dead network, an expired key - ends the turn
 the way a stop does: the node becomes `aborted`, so the tokens it already burned stay on
-the bill, the cursor moves back to the parent, and the surface prints one sentence. A
+the bill, the cursor moves back to the parent, and the CLI prints one sentence. A
 provider must never be able to take a session down with it.
 
 ### 1.3 Retrying the latest turn
 
 `/retry` re-runs only the latest attempt in the current session, whether completed,
-failed or cancelled; it accepts no node argument. Failure/cancellation surfaces suggest
-the command, while success does not. Core exposes synchronous `Session.retry()` and
-background `Session.start_retry(emit)`, using the ordinary execution, stop and event
-lifecycle. Canvas exposes the same operation through `POST /api/retry {}` and `/retry`.
+failed or cancelled. It accepts no node argument. The CLI suggests `/retry` after
+failure or cancellation. Core exposes synchronous `Session.retry()` and background
+`Session.start_retry(emit)`, using the ordinary execution, stop and event lifecycle.
 
 Each new node records its original input blocks (including attachment snapshots),
 explicit graft selections, execution role and original trunk. Preparation failures also
@@ -158,7 +151,7 @@ The user can re-pin at any time.
 The trunk is the only path allowed to write to disk. Every other path is an
 exploration whose invariant is: **the git working tree is identical on entry and exit**.
 
-**The trunk only receives what is explicitly dragged in.** Abandoning a branch injects
+**The trunk only receives explicit grafts.** Abandoning a branch injects
 nothing into the trunk. If a branch produced something worth keeping, graft its leaf.
 Explicit beats implicit.
 
@@ -253,20 +246,17 @@ read-only notice on its next turn like any other exploration.
 | Exploration dirtied the tree and the user re-pins it as trunk | Allowed with a warning | §6 of the prompt says so; the ledger does not intervene. |
 | Graft depth `branch` with the source on the current lineage | Rejected | Nothing to graft. |
 
-## 7. Surfaces
+## 7. Core and CLI
 
-kaipi is one product containing an interface-independent application core and its built-in
-CLI. Canvas is a bundled client of that same core. `core.Session` owns the log, cursor,
-provider selection, mutations and execution lifecycle; `core.run_input` runs a turn and
-emits small data events. Neither depends on CLI, HTTP, terminal widgets or rendering.
-The existing context, graph, ledger, provider, attachment and storage modules implement
-the core's domain rules; they do not acquire a second implementation for each surface.
+kaipi ships an interface-independent application core and a built-in CLI.
+`core.Session` owns the log, cursor, provider selection, mutations and execution
+lifecycle. `core.run_input` runs a turn and emits data events. Applications can use
+the same Python API in-process and resume saved sessions across clients.
 
-`views.py` adapts slash syntax and renders core results as text. CLI/TUI handle keyboard
-input, confirmations and display; `server.py` adapts core operations and events to the
-existing local HTTP/SSE routes. Interfaces do not append log events or modify the cursor
-or pending grafts directly. Configuration prompts collect user choices; the shared
-provider, catalog and settings modules validate and persist them. Catalog refresh can be
+`views.py` adapts slash syntax and renders core results as text. CLI/TUI handle
+keyboard input, confirmations and display. They delegate changes to the log, cursor
+and pending grafts to Core. Configuration prompts collect user choices. The provider,
+catalog and settings modules validate and persist them. Catalog refresh can be
 prepared without saving, so Esc still cancels the entire change.
 
 Applications may create a session with `Session(cwd, new=True, app_instructions=...)`.
@@ -290,7 +280,7 @@ canonical IDs and apply the same domain validation before saving. Cursor moves a
 archive/restore validate pending grafts against the destination before changing events or
 restoring code; a conflicting selection stays untouched. Core snapshots capture
 the log version, cursor and execution flags together; formatting and model calls run
-outside the lock. CLI and Canvas share the core's status figures.
+outside the lock. The CLI reads status figures from Core.
 
 Cursor writes use an atomic replacement. If a command fails before replacement, its
 in-memory selection is restored; if replacement committed before an interruption, the
@@ -300,15 +290,6 @@ turn stays available in memory and in the log even if its final cursor save fail
 A corrupt cursor is preserved as `cursor.corrupt-<id>.json`; opening a session falls
 back to its trunk. This recovers history, but cannot reconstruct corrupt draft grafts.
 
-A Canvas handoff requires an idle session and closes that client's mutation gate under
-the same lock. Late requests, including stop, are rejected even before HTTP shutdown
-finishes. Attachment parsing and HTTP response writes run outside the gate, so they cannot
-block stop. Parsed input rechecks the client's gate and session position before submission.
-Ctrl-C in its hosting terminal stops and waits for the turn before returning to
-CLI. This phase keeps the existing in-process lifecycle,
-installation and on-disk formats. It adds no daemon, separate core distribution, remote
-client protocol or plugin framework.
-
 The interactive CLI sets the terminal title to `kaipi丨<conversation name>` on supporting
 terminals. Unnamed sessions show only `kaipi`.
 Generated titles, rename, new and resume update it; unchanged titles are not repeatedly
@@ -316,11 +297,9 @@ written during animation. Whitespace is collapsed and control characters removed
 the title. Plain TTY mode also updates it, while piped output contains no title escapes.
 This is terminal presentation only and never changes conversation data or model input.
 
-The session lives in one process and is open on exactly one surface at a time: the
-terminal or the canvas (a local web page served by the same process). The terminal keeps a
-fixed area at the bottom - the input line with the status bar under it - and scrolls the
-agent's output above it; while a turn runs the area stays, the bar says so, Esc stops the
-turn (`kaipi/tui.py`, on prompt_toolkit; without a tty a plain line loop takes over).
+On a tty, `kaipi/tui.py` uses prompt_toolkit to keep the input and status bar at
+the bottom while the agent's output scrolls above them. Esc stops the active turn.
+Piped sessions use a plain line loop.
 The TUI alone owns a FIFO queue of up to three waiting questions (including `/explore`),
 excluding the active turn. Four reserved rows above the input show a descriptive header
 and up to three message previews (slash completion may reuse this space when empty).
@@ -339,16 +318,13 @@ queue, keeping the editor alive so immediate input is not lost during a prompt r
 skips it and resumes the queue, preserving its exploration/trunk mode for the next turn
 (an explicit `/explore` still requests exploration). The next message is a sibling of the
 failed node; the failed payload stays outside its context. Other slash commands wait for
-the active turn to finish; switching sessions/surfaces or modifying nodes requires handling
+the active turn to finish. Switching sessions or modifying nodes requires handling
 the queue first, while `/new` explicitly discards it. The queue creates no nodes until
 dispatch, is never persisted, and is not part of core or other clients. Unsent drafts
-survive automatic dispatch between turns. `/canvas`
-in the terminal opens the canvas and closes the prompt; `/cli` on the canvas closes the
-canvas and reopens the prompt. Both surfaces call the same verbs; the canvas adds
-gestures for them — drag a node onto the input to graft, onto the tray to archive.
+survive automatic dispatch between turns.
 
 Slash completion appears above the input, with up to ten visible rows and scrolling.
-Starting `kaipi` (including `-c`/`-r`) or `kaipi canvas` clears the terminal display and
+Starting `kaipi` (including `-c`/`-r`) clears the terminal display and
 scrollback before onboarding or session output. Non-interactive subcommands and piped
 output are not cleared.
 At the idle prompt, Ctrl-C first asks for confirmation; a second press within three
@@ -366,15 +342,14 @@ After successful setup, the terminal display and scrollback are cleared before e
 the session; cancelled or failed setup and piped output are not cleared.
 Existing configured installations without a language preference keep Chinese. `/config`
 can switch the language with either horizontal arrow; changes save immediately and
-apply to subsequent CLI and Canvas rendering. No model request is made for translation.
+apply to subsequent CLI rendering. No model request is made for translation.
 Commands, model IDs, paths, node IDs, original errors from external services, user content
 and tool output retain their original text. UI language never alters system prompts,
 request assembly, stored payloads, attachment content or session titles. Chinese UI uses
 consistent session/trunk/cost terminology; estimated savings remain labelled estimates.
 Status phases keep a centered fixed-width slot: eight terminal cells in Chinese and the
 longest translated phase in English. The catalog is checked for missing entries and
-matching interpolation parameters. Canvas expands only explicitly marked static UI copy
-with context-appropriate escaping; conversation content is never passed to translation.
+matching interpolation parameters.
 
 `/statusline` (also `kaipi statusline`) selects which bottom-line elements are visible:
 provider, model, session title, working directory, context usage, accumulated cost,
@@ -390,9 +365,9 @@ draft. A failed save keeps the panel open. Returning refreshes the bar immediate
 without altering ledger calculations, `/status` details or the activity/elapsed-time row.
 The line keeps its existing space even when all elements are hidden to avoid layout jumps.
 
-`/status` (also `kaipi status`) is a local, read-only overview shared by CLI and Canvas:
-version, selected next-turn model/provider, session, working directory, cursor and next-turn
-mode, pending graft count, cumulative tokens/cache reads and estimated session cost.
+The read-only `/status` command (also `kaipi status`) shows the version, selected
+model and provider, session, working directory, cursor, next-turn mode, pending
+graft count, token usage, cache reads and estimated session cost.
 Context usage is the current cursor node's last recorded request, compared with the
 selected model's window from pricing; it is not a next-request token estimate and excludes
 pending grafts. Empty sessions and unknown windows are labelled explicitly. Unpriced
@@ -453,11 +428,11 @@ The tty transcript shows each command in two bounded lines: the model's precedin
 explanation (or an action label based on the command when no explanation was given),
 then the command. Both lines collapse newlines and truncate to at most 120 terminal
 cells, or the current width minus one if narrower. Tool stdout/stderr stays in the
-node payload and can be expanded on the canvas, rather than scrolling in the tty.
+node payload. The TUI omits it from the transcript.
 Text preceding a command is held for its explanation; text left when a turn ends is
 rendered as Markdown through Rich, including emphasis, headings, lists, tables and
-code blocks. Rendering changes neither payloads nor requests. The plain surface
-keeps its text output for pipes and scripts.
+code blocks. Rendering changes neither payloads nor requests. In plain mode the
+CLI shows the first four lines of command output and a count of any remaining lines.
 Terminal code blocks use an opaque dark syntax background. Tool rows and answer
 blocks share the question panel’s two-cell left inset. The live input follows its
 node label with a single space; elapsed seconds render with three decimal places
@@ -479,7 +454,7 @@ use the terminal's alternate screen: returning or cancelling restores the conver
 and its scrollback, with no command or prompt residue. Successful actions retain only a
 compact result; errors remain visible, and `/inspect-context` keeps the exported path.
 `/update` shows progress temporarily and waits for return when no installation starts.
-`/explore`, `/new`, surface switching and session exit retain their own lifecycle.
+`/explore`, `/new` and session exit retain their own lifecycle.
 Plain/piped commands continue to print ordinary output without alternate-screen controls.
 
 On a TTY, `/tree` and `/go` without arguments open one shared node navigator.
@@ -493,19 +468,19 @@ boundaries and changes no session state. Enter applies the existing `go` operati
 Esc/Ctrl-C cancels. The initial selection is the current node, kept visible in a
 scrolling viewport of at most ten rows. Historical destinations are labelled as
 explorations; choosing one moves the conversation cursor, leaving files as they are.
-`kaipi tree` and the Canvas tree API remain static. In plain terminal mode `/tree`
-prints the tree and `/go` without arguments prints it and asks for a target.
+`kaipi tree` prints a static tree. In plain terminal mode `/tree` prints the tree and
+`/go` without arguments prints it and asks for a target.
 
 `/rewind` uses the same navigator, including non-live nodes for code-only rewinds.
 Enter selects a target followed by the existing file preview and rewind-mode prompt;
 it does not jump immediately. Explicit arguments still work. Plain terminals print
 the tree and ask for a node instead. An empty session has no selectable target.
 
-A lock file (`.kaipi/lock.json`, pid + surface) refuses a second mutating `kaipi` in the
-same directory while a surface is open.
+While a CLI session is open, `.kaipi/lock.json` identifies the running process.
+Other CLI processes in the same directory can still run read-only commands.
 
-Entering an existing CLI session (`-r`, `-c`, `/resume`, or returning from Canvas)
-replays the stored root-to-cursor conversation before showing the input prompt.
+Entering an existing CLI session (`-r`, `-c` or `/resume`) replays the stored
+root-to-cursor conversation before showing the input prompt.
 Questions, compact tool calls and Markdown answers use the normal terminal rendering;
 other branches, injected context blocks, thinking and attachment bodies are omitted.
 Replay is display-only: it makes no model calls, executes no tools and appends no events
@@ -540,12 +515,11 @@ are included in these requests. Only newer stable releases can be installed auto
 The updater accepts only an identifiable uv tool installation; other installations get
 manual instructions. Download and SHA-256 verification finish before leaving the session.
 Queued messages or attachment/text drafts prevent the terminal handoff. Once ready, save
-the cursor, release the surface lock, then replace the process with a stdlib-only installer.
+the cursor, release the workspace lock, then replace the process with a stdlib-only installer.
 It targets the same uv tool directory and entrypoint and resumes the exact session id in
 the original working directory. An empty session is retained during this handoff. Failed
 installation prints a retry command; history and configuration are never rewritten by
 the updater. The verified wheel stays cached because uv records it as its install source.
-Canvas users return with `/cli` before updating.
 
 After the first successful root turn, an unnamed conversation gets a short title from
 an independent model request using only the opening question's first 4,000 characters.
@@ -580,10 +554,9 @@ than the latest trunk's burden. Replay does not write events or add usage to the
 snapshot of project instructions, and enters it in place. The old nonempty log remains
 available through `/resume`; an empty abandoned log is removed. No workspace files are
 changed. The new session starts at root with no nodes, grafts, name, usage or cost. The
-terminal clears its display/scrollback, queued inputs, attachment draft and activity state;
-Canvas clears its transcript, draft and view. Like other terminal commands, `/new` entered
-during a turn waits for that turn to finish before switching, then discards remaining
-queued inputs. Canvas rejects it while a turn is running.
+terminal clears its display, scrollback, queued inputs, attachment draft and activity
+state. During a turn, `/new` waits for that turn to finish before switching and
+discarding queued inputs.
 
 ### 7.1 Configuration is a conversation, not an export
 
@@ -656,28 +629,17 @@ or sent. There is no sandbox, so a command can still read `auth.toml`; what it c
 hand the key back into a session log or a request. The file itself is created mode 600
 before the key is written into it.
 
-The canvas API can run bash, so it accepts a request only when all three hold: the Host
-header names loopback and the port actually bound (comparing Origin to the client's own Host
-would accept a DNS-rebound name, where both say `evil.com`); Origin, if present, is the
-address served; and the request carries the per-run token that appears only in the URL kaipi
-opened. Together these keep out a page the user happens to have open, a page that guessed
-the port, and another process on the same machine. Requests must also be `application/json`,
-which forces a preflight the server never answers.
-
 Endpoint configuration is trusted differently from prices. `.kaipi/pricing.toml` inside a
 project may set prices and pick a model; its `[providers]` table is ignored with a warning,
 because that table names a URL and an environment variable to send there as a credential -
 a cloned repository could otherwise collect the user's API key and then answer as the model,
 whose tool calls kaipi executes. Endpoints come only from `~/.config/kaipi/pricing.toml` or
-the packaged defaults. Slash commands that
-would prompt on the terminal (`/rewind` without a mode) are answered with the information
-instead; `/explore` on the canvas runs as a normal streamed turn. Read-only commands (`tree`, `ledger`, `trunk`,
-`sessions`) are always allowed.
+the packaged defaults.
 
 Trunk pinning follows two rules so the trunk never silently moves under the user:
 leaving the trunk leaf with `go` pins it (even if a stale pin points elsewhere); extending
-a pinned leaf moves the pin to the new node. `/explore` (or "作为探索" on the canvas) opens an exploration from the trunk
-leaf itself by pinning first.
+a pinned leaf moves the pin to the new node. `/explore` opens an exploration from the
+trunk leaf itself by pinning first.
 
 ## 8. Code checkpoints and rewind
 

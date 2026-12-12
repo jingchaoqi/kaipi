@@ -133,7 +133,6 @@ COMMANDS: list[tuple[str, str, str]] = [
     ("version", "", "显示当前 kaipi 版本"),
     ("update", "", "检查并安装新版，完成后接回当前会话"),
     ("ledger", "", "总账：花费、各项 token、探索/嫁接/打断各省了多少"),
-    ("canvas", "", "把会话搬到浏览器（画布里敲 /cli 搬回来）"),
     ("provider", "", "配置 API 提供商：地址、key、模型 id"),
     ("model", "", "换一个模型，下一句开始生效"),
     ("config", "", "设置：上下选择、左右修改，立即生效，Esc 返回"),
@@ -624,13 +623,11 @@ def cmd_help(s: Session, *, commands: list[tuple[str, str, str]] | None = None) 
 
 
 def verb(s: Session, argv: list[str]) -> list[str] | None:
-    """A slash command either surface can run: what it has to say. None when it is not one
-    of those - it asks something, runs a turn, or does not exist."""
+    """Return the output of a non-interactive slash command, or None if unhandled."""
     name, args = argv[0], argv[1:]
     if name in NODE_ARG and not args:
         usage = tr(next(a for n, a, _ in COMMANDS if n == name))
         # Interactive commands handle their picker before this shared verb.
-        # Other surfaces still need an explicit node.
         usage = usage.replace(tr("[节点id]"), tr("<节点id>"), 1)
         raise ValueError(tr("用法：/{name} {usage}", name=name, usage=usage))
     match name:

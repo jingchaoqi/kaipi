@@ -139,7 +139,7 @@ def test_terminal_history_reuses_message_and_markdown_rendering(
     monkeypatch.setattr(tui, "markdown", markdown)
     monkeypatch.setattr(tui.Terminal, "prompt", lambda *_: "/quit")
     with create_app_session(output=DummyOutput()):
-        assert tui.loop(session) == "quit"
+        tui.loop(session)
     assert questions == [("first question", "root> "), ("second question [image1]", "N1> ")]
     assert answers == ["**first answer**", "```python\nprint('restored answer')\n```"]
     output = capsys.readouterr().out
@@ -160,7 +160,7 @@ def test_resume_inside_session_renders_selected_history(
         inputs = iter([f"/resume {old.stem}", "/quit"])
         monkeypatch.setattr(tui.Terminal, "prompt", lambda *_: next(inputs))
         with create_app_session(output=DummyOutput()):
-            assert tui.loop(fresh) == "quit"
+            tui.loop(fresh)
         output = capsys.readouterr().out
     else:
         result = CliRunner().invoke(cli.app, [], input=f"/resume {old.stem}\n/quit\n")

@@ -65,11 +65,11 @@ jobs:
           uv venv /tmp/clean
           VIRTUAL_ENV=/tmp/clean uv pip install dist/kaipi-*.whl
           /tmp/clean/bin/kaipi --help
-          /tmp/clean/bin/python - <<'PY'
+          /tmp/clean/bin/python -I - <<'PY'
           from importlib.metadata import version
           from importlib.resources import files
           print("installed version:", version("kaipi"))
-          for name in ("canvas.html", "pricing.toml"):
+          for name in ("pricing.toml", "locales/messages.json"):
               path = files("kaipi") / name
               assert path.is_file(), f"{name} is missing from the wheel"
               print(f"{name}: {len(path.read_bytes())} bytes")

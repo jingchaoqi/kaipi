@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from kaipi import core, server, summarize, titles
+from kaipi import core, summarize, titles
 from kaipi.model import Message
 from kaipi.providers import Reply
 from kaipi.store import Log, sessions_dir
@@ -40,7 +40,7 @@ def test_application_instructions_are_frozen_and_inherited_by_new(tmp_path: Path
     assert restored.log.state.system_prompt == expected
     assert restored.log.state.app_instructions == "APP RULE\nSECOND LINE"
     assert core.Session(tmp_path, app_instructions="APP RULE\nSECOND LINE").log.path == old
-    server.Canvas(restored, server.Hub()).request_handoff()
+    restored.save()
     assert restored.log.path.read_bytes() == saved
     restored.new()
     assert restored.log.state.app_instructions == "APP RULE\nSECOND LINE"

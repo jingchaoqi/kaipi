@@ -7,6 +7,7 @@ a byte-keyed prefix cache with the documented 20-position lookback.
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import tempfile
 from collections.abc import Iterator
@@ -24,6 +25,22 @@ import smoke  # noqa: E402
 
 from kaipi import agent, cli, context, graph, ledger, providers  # noqa: E402
 from kaipi.model import ReferenceEdge  # noqa: E402
+
+
+@pytest.mark.parametrize(
+    "model", [None, "claude-opus-5", "gpt-5.6-terra", "gemini-3.7-flash", "deepseek-v4-flash"]
+)
+def test_smoke_script(tmp_path: Path, model: str | None) -> None:
+    """Run the offline harness and all four protocols against the local mock."""
+    args = ["--mock", "--model", model] if model else ["--fake"]
+    result = subprocess.run(
+        [sys.executable, smoke.__file__, *args, "--dir", str(tmp_path / "repo")],
+        capture_output=True,
+        text=True,
+        env={k: v for k, v in os.environ.items() if not k.endswith("_API_KEY")},
+    )
+    assert result.returncode == 0, result.stdout[-6000:] + result.stderr[-3000:]
+    assert "0 failed" in result.stdout
 
 
 @pytest.fixture(autouse=True)

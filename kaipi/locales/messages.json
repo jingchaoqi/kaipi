@@ -199,9 +199,9 @@
     "zh": "{GREEN}这个会话现在叫「{name}」{RESET}",
     "en": "{GREEN}Session renamed to “{name}”{RESET}"
   },
-  "… 还有 {v0} 行（/canvas 里点开看全部）": {
-    "zh": "… 还有 {v0} 行（/canvas 里点开看全部）",
-    "en": "… {v0} more lines (open /canvas to see all)"
+  "… 还有 {v0} 行": {
+    "zh": "… 还有 {v0} 行",
+    "en": "… {v0} more lines"
   },
   "[{v0} 摘要没生成：{why}] 改按 leaf 嫁接": {
     "zh": "[{v0} 摘要没生成：{why}] 改按 leaf 嫁接",
@@ -314,10 +314,6 @@
   "总账：花费、各项 token、探索/嫁接/打断各省了多少": {
     "zh": "总账：花费、各项 token、探索/嫁接/打断各省了多少",
     "en": "Ledger: costs, tokens and estimated savings from exploration, grafts and interruptions"
-  },
-  "把会话搬到浏览器（画布里敲 /cli 搬回来）": {
-    "zh": "把会话搬到浏览器（画布里敲 /cli 搬回来）",
-    "en": "Move this session to the browser canvas; /cli returns to the terminal"
   },
   "配置 API 提供商：地址、key、模型 id": {
     "zh": "配置 API 提供商：地址、key、模型 ID",
@@ -927,29 +923,13 @@
     "zh": "下载或校验未完成，尚未替换程序，可稍后重试。版本说明：{v0}",
     "en": "Download or verification failed; the application has not been replaced. Retry later. Release notes: {v0}"
   },
-  "PDF 附件": {
-    "zh": "PDF 附件",
-    "en": "PDF attachment"
-  },
-  "请求过大；原始附件总大小最多 40 MiB": {
-    "zh": "请求过大；原始附件总大小最多 40 MiB",
-    "en": "Request too large; original attachments must total at most 40 MiB"
-  },
   "请输入问题或添加附件": {
     "zh": "请输入问题或添加附件",
     "en": "Enter a question or add an attachment"
   },
-  "the canvas at {v0}": {
-    "zh": "画布 {v0}",
-    "en": "the canvas at {v0}"
-  },
-  "another terminal": {
-    "zh": "另一个终端",
-    "en": "another terminal"
-  },
-  "{RED}session is open in {where} (pid {v2}); /quit there first{RESET}": {
-    "zh": "{RED}会话正在{where}中打开（进程 {v2}）；请先在那里执行 /quit{RESET}",
-    "en": "{RED}session is open in {where} (pid {v2}); /quit there first{RESET}"
+  "{RED}此目录已有会话正在运行（进程 {pid}），请先退出该会话。{RESET}": {
+    "zh": "{RED}此目录已有会话正在运行（进程 {pid}），请先退出该会话。{RESET}",
+    "en": "{RED}A session is already running in this directory (PID {pid}). Close it first.{RESET}"
   },
   "{RED}warning: {model} not in pricing.toml; costs will read 0{RESET}": {
     "zh": "{RED}提示：{model} 不在价格表中，费用暂按 0 记录{RESET}",
@@ -1075,14 +1055,6 @@
     "zh": "改将 {v0} 固定为主干？",
     "en": "pin trunk to {v0} instead?"
   },
-  "canvas at {url} closed; session is back in this terminal": {
-    "zh": "画布 {url} 已关闭，会话已回到当前终端",
-    "en": "canvas at {url} closed; session is back in this terminal"
-  },
-  "{DIM}canvas opened in your browser; this prompt is closed until the canvas sends /cli (or press Ctrl-C here){RESET}": {
-    "zh": "{DIM}画布已在浏览器打开；在画布中执行 /cli 回到终端，也可在此按 Ctrl-C{RESET}",
-    "en": "{DIM}canvas opened in your browser; this prompt is closed until the canvas sends /cli (or press Ctrl-C here){RESET}"
-  },
   "rewind [both|code|conversation|cancel]": {
     "zh": "回退方式 [both|code|conversation|cancel]",
     "en": "rewind [both|code|conversation|cancel]"
@@ -1098,46 +1070,6 @@
   "depth must be leaf | leaf+summary | branch": {
     "zh": "嫁接深度必须是 leaf | leaf+summary | branch",
     "en": "depth must be leaf | leaf+summary | branch"
-  },
-  "handing the session back to the terminal": {
-    "zh": "正在将会话交回终端",
-    "en": "handing the session back to the terminal"
-  },
-  "already on the canvas": {
-    "zh": "当前已在画布中",
-    "en": "already on the canvas"
-  },
-  "exploration started": {
-    "zh": "已开始探索",
-    "en": "exploration started"
-  },
-  "\nuse the node's right-click menu, or /rewind <id> both|code|conversation": {
-    "zh": "\n请使用节点右键菜单，或 /rewind <id> both|code|conversation",
-    "en": "\nuse the node's right-click menu, or /rewind <id> both|code|conversation"
-  },
-  "/{v0} needs the terminal: /cli, then run it there": {
-    "zh": "/{v0} 需要在终端执行：先输入 /cli，再运行此命令",
-    "en": "/{v0} needs the terminal: /cli, then run it there"
-  },
-  "unknown command /{v0}": {
-    "zh": "未知命令 /{v0}",
-    "en": "unknown command /{v0}"
-  },
-  "a turn is already running": {
-    "zh": "已有一轮正在运行",
-    "en": "a turn is already running"
-  },
-  "not a local, token-carrying request": {
-    "zh": "请求必须来自本地并携带令牌",
-    "en": "not a local, token-carrying request"
-  },
-  "not found": {
-    "zh": "未找到",
-    "en": "not found"
-  },
-  "not a local, token-carrying JSON request": {
-    "zh": "请求必须来自本地、携带令牌并使用 JSON 格式",
-    "en": "not a local, token-carrying JSON request"
   },
   "a turn is running": {
     "zh": "当前回合正在运行",
@@ -1199,457 +1131,17 @@
     "zh": "↑↓ 选择 · ←→ 修改 · 无需回车 · Esc 返回",
     "en": "↑↓ select · ←→ change · No Enter needed · Esc return"
   },
-  "主干": {
-    "zh": "主干",
-    "en": "Trunk"
-  },
-  "探索": {
-    "zh": "探索",
-    "en": "Exploration"
-  },
   "已归档": {
     "zh": "已归档",
     "en": "Archived"
-  },
-  "已恢复": {
-    "zh": "已恢复",
-    "en": "Restored"
   },
   "已废弃": {
     "zh": "已废弃",
     "en": "Discarded"
   },
-  "kaipi 画布": {
-    "zh": "kaipi 画布",
-    "en": "kaipi canvas"
-  },
-  "模型 · 工作目录": {
-    "zh": "模型 · 工作目录",
-    "en": "Model · Working directory"
-  },
-  "上下文 · 每轮重付": {
-    "zh": "上下文 · 每轮重付",
-    "en": "Context · Sent each turn"
-  },
-  "累计花费": {
-    "zh": "累计费用",
-    "en": "Total cost"
-  },
-  "累计省下": {
-    "zh": "预计节省",
-    "en": "Estimated savings"
-  },
-  "当前": {
-    "zh": "当前",
-    "en": "Current"
-  },
-  "停止当前回合（这一轮作废，不进上下文，但已花的记账）": {
-    "zh": "停止当前回合（这一轮作废，不进上下文，但已花的记账）",
-    "en": "Stop this turn (exclude it from context; record tokens already used)"
-  },
-  "停止": {
-    "zh": "停止",
-    "en": "Stop"
-  },
-  "适应画面": {
-    "zh": "适应画面",
-    "en": "Fit to view"
-  },
-  "把会话交回终端（等同输入 /cli）": {
-    "zh": "把会话交回终端（等同输入 /cli）",
-    "en": "Return this session to the terminal (same as /cli)"
-  },
-  "移交到终端 /cli": {
-    "zh": "移交到终端 /cli",
-    "en": "Return to terminal /cli"
-  },
-  "还没有节点": {
-    "zh": "还没有节点",
-    "en": "No nodes yet"
-  },
-  "在右下角输入第一条任务，它会成为主干的根。": {
-    "zh": "在右下角输入第一条任务，它会成为主干的根。",
-    "en": "Enter your first task below to create the trunk root."
-  },
-  "拖到这里归档整棵子树": {
-    "zh": "拖到这里归档整棵子树",
-    "en": "Drop here to archive the subtree"
-  },
-  "嫁接": {
-    "zh": "嫁接",
-    "en": "Graft"
-  },
-  "探索分支改动了工作树。": {
-    "zh": "探索分支改动了工作树。",
-    "en": "Exploration changed the working tree."
-  },
-  "回滚 git checkout -- . &amp;&amp; git clean -fd": {
-    "zh": "回滚 git checkout -- . && git clean -fd",
-    "en": "Revert git checkout -- . && git clean -fd"
-  },
-  "改钉本分支为主干": {
-    "zh": "改钉本分支为主干",
-    "en": "Pin this branch as trunk"
-  },
-  "把画布上的节点拖到这里，嫁接到下一条输入": {
-    "zh": "把画布上的节点拖到这里，嫁接到下一条输入",
-    "en": "Drop a node here to graft it into your next message"
-  },
-  "添加图片、PDF 或文本文件": {
-    "zh": "添加图片、PDF 或文本文件",
-    "en": "Add images, PDFs or text documents"
-  },
-  "附件": {
-    "zh": "附件",
-    "en": "Attach"
-  },
-  "输入任务，或 / 开头的命令（/tree /archive /trunk … /cli）": {
-    "zh": "输入任务，或 / 开头的命令（/tree /archive /trunk … /cli）",
-    "en": "Enter a task or a /command (/tree /archive /trunk … /cli)"
-  },
-  "发送": {
-    "zh": "发送",
-    "en": "Send"
-  },
-  "下一条输入将挂在": {
-    "zh": "下一条输入将挂在",
-    "en": "Next message follows"
-  },
-  "之下": {
-    "zh": "之下",
-    "en": ""
-  },
-  "不延伸主干：主干钉在原地，这条输入开一个只读的探索分支（Alt+Enter）": {
-    "zh": "不延伸主干：主干钉在原地，这条输入开一个只读的探索分支（Alt+Enter）",
-    "en": "Keep the trunk pinned and start a read-only exploration (Alt+Enter)"
-  },
-  "作为探索": {
-    "zh": "作为探索",
-    "en": "Explore"
-  },
-  "点节点＝跳到那里 · 拖节点到输入框＝嫁接 · 拖到托盘＝归档 · 右键＝更多 · 滚轮缩放，拖空白平移": {
-    "zh": "点节点＝跳到那里 · 拖节点到输入框＝嫁接 · 拖到托盘＝归档 · 右键＝更多 · 滚轮缩放，拖空白平移",
-    "en": "Click to navigate · Drag to composer to graft · Drag to tray to archive · Right-click for actions · Scroll to zoom, drag background to pan"
-  },
-  "操作提示 ?": {
-    "zh": "操作提示 ?",
-    "en": "Controls ?"
-  },
-  "会话已移交到终端": {
-    "zh": "会话已移交到终端",
-    "en": "Session returned to the terminal"
-  },
-  "回到运行 kaipi 的终端继续对话。这个页面可以关闭。": {
-    "zh": "回到运行 kaipi 的终端继续会话。这个页面可以关闭。",
-    "en": "Continue in the terminal running kaipi. You can close this page."
-  },
-  "· 已归档": {
-    "zh": "· 已归档",
-    "en": "· archived"
-  },
-  "· 已废弃": {
-    "zh": "· 已废弃",
-    "en": "· discarded"
-  },
-  "不进上下文": {
-    "zh": "不进上下文",
-    "en": "Excluded from context"
-  },
-  "主干叶子": {
-    "zh": "主干叶子",
-    "en": "Trunk leaf"
-  },
-  "处嫁接": {
-    "zh": "处嫁接",
-    "en": "grafts"
-  },
-  "嫁接带结论而非整条分支": {
-    "zh": "嫁接带结论而非整条分支",
-    "en": "Grafts carry conclusions, not entire branches"
-  },
-  "/轮 · ": {
-    "zh": "/轮 · ",
-    "en": "/turn · "
-  },
-  "/轮，已省 $": {
-    "zh": "/轮，预计节省 $",
-    "en": "/turn, estimated savings $"
-  },
-  "还没有产生节省：探索、嫁接、打断都会记在这里": {
-    "zh": "还没有产生节省：探索、嫁接、打断都会记在这里",
-    "en": "No estimated savings yet; exploration, grafts and interruptions appear here"
-  },
-  "探索分支：只读，付一次": {
-    "zh": "探索分支：只读，付一次",
-    "en": "Exploration: read-only, paid once"
-  },
-  "主干：可写盘，每轮重付": {
-    "zh": "主干：可写盘，每轮重付",
-    "en": "Trunk: writable, sent each turn"
-  },
-  "这一轮已被停止作废：可以查看，但不会再进入上下文": {
-    "zh": "这一轮已被停止作废：可以查看，但不会再进入上下文",
-    "en": "This turn was stopped and discarded; you can view it, but it stays out of context"
-  },
-  "已归档的节点：右键可恢复": {
-    "zh": "已归档的节点：右键可恢复",
-    "en": "Archived node: right-click to restore"
-  },
-  "废弃的一轮不能嫁接：那正是停止时丢掉的东西": {
-    "zh": "废弃的一轮不能嫁接：那正是停止时丢掉的东西",
-    "en": "Discarded turns cannot be grafted back into context"
-  },
-  "跳到这里，在其下继续": {
-    "zh": "跳到这里，在其下继续",
-    "en": "Continue from here"
-  },
-  "回退到这里…": {
-    "zh": "回退到这里…",
-    "en": "Rewind here…"
-  },
-  "嫁接到下一条输入": {
-    "zh": "嫁接到下一条输入",
-    "en": "Graft into next message"
-  },
-  "钉为主干": {
-    "zh": "钉为主干",
-    "en": "Pin as trunk"
-  },
-  "归档整棵子树": {
-    "zh": "归档整棵子树",
-    "en": "Archive subtree"
-  },
-  "已停止作废 · 不进入上下文，也不能嫁接": {
-    "zh": "已停止作废 · 不进入上下文，也不能嫁接",
-    "en": "Stopped and discarded · Excluded from context and grafts"
-  },
-  "恢复整棵子树": {
-    "zh": "恢复整棵子树",
-    "en": "Restore subtree"
-  },
-  "嫁接到下一条输入（快照）": {
-    "zh": "嫁接到下一条输入（快照）",
-    "en": "Graft into next message (snapshot)"
-  },
-  "主干已改钉到": {
-    "zh": "主干已改钉到",
-    "en": "Trunk pinned to"
-  },
-  "已归档 ": {
-    "zh": "已归档 ",
-    "en": "Archived "
-  },
-  "个节点（": {
-    "zh": "个节点（",
-    "en": "nodes ("
-  },
-  "）· 主干负担 ": {
-    "zh": "）· 主干上下文 ",
-    "en": ") · trunk context "
-  },
-  "· 可在右键菜单恢复": {
-    "zh": "· 可在右键菜单恢复",
-    "en": "· Right-click to restore"
-  },
-  "这个节点已经在当前血缘里，不用嫁接": {
-    "zh": "这个节点已经在当前血缘里，不用嫁接",
-    "en": "This node is already in the current ancestry; no graft needed"
-  },
-  "已在待嫁接列表": {
-    "zh": "已在待嫁接列表",
-    "en": "Already queued for grafting"
-  },
-  "回退到 ": {
-    "zh": "回退到 ",
-    "en": "Rewind to "
-  },
-  "只回对话 = 光标跳回这里，代码不动。只回代码 = 把之后回合改过的文件写回当时的内容，其它文件（包括你手改的）不动。": {
-    "zh": "只回会话 = 光标跳回这里，代码不动。只回代码 = 把之后回合改过的文件写回当时的内容，其它文件（包括你手改的）不动。",
-    "en": "Conversation only moves the cursor without changing code. Code only restores files changed by later turns; other files (including your own edits) are left alone."
-  },
-  "（之后的回合没有改过文件）": {
-    "zh": "（之后的回合没有改过文件）",
-    "en": "(Later turns did not change any files)"
-  },
-  "这个节点没有代码快照（不是 git 仓库），只能回对话。": {
-    "zh": "这个节点没有代码快照（不是 git 仓库），只能回会话。",
-    "en": "This node has no code snapshot (not a Git repository). Only conversation rewind is available."
-  },
-  "对话与代码": {
-    "zh": "会话与代码",
-    "en": "Conversation and code"
-  },
-  "只回对话": {
-    "zh": "只回会话",
-    "en": "Conversation only"
-  },
-  "只回代码": {
-    "zh": "只回代码",
-    "en": "Code only"
-  },
-  "取消": {
-    "zh": "取消",
-    "en": "Cancel"
-  },
-  "已跳回": {
-    "zh": "已跳回",
-    "en": "Returned to"
-  },
-  "已回退代码到 ": {
-    "zh": "已回退代码到 ",
-    "en": "Code restored to "
-  },
-  "（回退前的状态在 refs/kaipi/undo）": {
-    "zh": "（回退前的状态在 refs/kaipi/undo）",
-    "en": "(previous state saved at refs/kaipi/undo)"
-  },
-  "工具输出": {
-    "zh": "工具输出",
-    "en": "tool outputs"
-  },
-  "移除": {
-    "zh": "移除",
-    "en": "Remove"
-  },
-  "（嫁接到探索分支，不动主干）": {
-    "zh": "（嫁接到探索分支，不动主干）",
-    "en": "(grafted into exploration; trunk unchanged)"
-  },
-  "· 追加型，缓存前缀不变": {
-    "zh": "· 追加型，缓存前缀不变",
-    "en": "· Append-only; cache prefix unchanged"
-  },
-  "这个节点没有工具调用": {
-    "zh": "这个节点没有工具调用",
-    "en": "This node has no tool calls"
-  },
-  "勾选要带上的工具输出（默认全部省略）": {
-    "zh": "勾选要带上的工具输出（默认全部省略）",
-    "en": "Select tool outputs to include (all omitted by default)"
-  },
-  "嫁接 ": {
-    "zh": "嫁接 ",
-    "en": "Graft "
-  },
-  "丢弃 thinking ×": {
-    "zh": "丢弃 thinking ×",
-    "en": "Discarded thinking ×"
-  },
-  "展开 ": {
-    "zh": "展开 ",
-    "en": "Show "
-  },
-  "条命令与完整记录": {
-    "zh": "条命令与完整记录",
-    "en": "commands and full transcript"
-  },
-  "展开附件与完整记录": {
-    "zh": "展开附件与完整记录",
-    "en": "Show attachments and full transcript"
-  },
-  "展开完整记录（含嫁接块）": {
-    "zh": "展开完整记录（含嫁接块）",
-    "en": "Show full transcript (including grafts)"
-  },
-  "图片附件": {
-    "zh": "图片附件",
-    "en": "Image attachment"
-  },
-  "文件附件": {
-    "zh": "文件附件",
-    "en": "File attachment"
-  },
-  "点击展开或收起": {
-    "zh": "点击展开或收起",
-    "en": "Click to expand or collapse"
-  },
-  "▸ 展开剩余 ": {
-    "zh": "▸ 展开剩余 ",
-    "en": "▸ Show remaining "
-  },
-  "行": {
-    "zh": "行",
-    "en": "lines"
-  },
-  "▾ 收起": {
-    "zh": "▾ 收起",
-    "en": "▾ Collapse"
-  },
-  "移除附件": {
-    "zh": "移除附件",
-    "en": "Remove attachment"
-  },
   "每条消息最多添加 8 个附件": {
     "zh": "每条消息最多添加 8 个附件",
     "en": "At most 8 attachments per message"
-  },
-  "原文件单个最多 20 MiB": {
-    "zh": "原文件单个最多 20 MiB",
-    "en": "Each original file must be at most 20 MiB"
-  },
-  "文件读取失败：": {
-    "zh": "文件读取失败：",
-    "en": "Could not read file: "
-  },
-  "每条消息最多 8 个附件、原文件总计 40 MiB": {
-    "zh": "每条消息最多 8 个附件、原文件总计 40 MiB",
-    "en": "At most 8 attachments and 40 MiB of original files per message"
-  },
-  "每条消息最多 8 个附件": {
-    "zh": "每条消息最多 8 个附件",
-    "en": "At most 8 attachments per message"
-  },
-  "工作树已回滚": {
-    "zh": "工作树已回滚",
-    "en": "Working tree reverted"
-  },
-  "附件正在读取，请稍候": {
-    "zh": "附件正在读取，请稍候",
-    "en": "Reading attachments; please wait"
-  },
-  "请将附件随普通问题发送，或勾选“作为探索”": {
-    "zh": "请将附件随普通问题发送，或勾选“作为探索”",
-    "en": "Send attachments with a question, or select Explore"
-  },
-  "正在运行": {
-    "zh": "正在运行",
-    "en": "Running"
-  },
-  "模型思考中": {
-    "zh": "模型思考中",
-    "en": "Model is thinking"
-  },
-  "停止失败：": {
-    "zh": "停止失败：",
-    "en": "Could not stop: "
-  },
-  "探索分支改动了工作树，请处理": {
-    "zh": "探索分支改动了工作树，请处理",
-    "en": "Exploration changed the working tree; please review"
-  },
-  "已停止：这一轮作废（": {
-    "zh": "已停止：这一轮作废（",
-    "en": "Stopped: this turn was discarded ("
-  },
-  "），不会进入之后的上下文；花掉的 token 已记账。下一条输入会成为它的兄弟节点。": {
-    "zh": "），不会进入之后的上下文；花掉的 token 已记账。下一条输入会成为它的兄弟节点。",
-    "en": ") and excluded from future context; tokens used have been recorded. Your next message will be a sibling node."
-  },
-  "错误：": {
-    "zh": "错误：",
-    "en": "Error: "
-  },
-  "与 kaipi 进程的连接断开了；它可能已退出": {
-    "zh": "与 kaipi 进程的连接断开了；它可能已退出",
-    "en": "Disconnected from kaipi; the process may have exited"
-  },
-  "主干上下文：": {
-    "zh": "主干上下文：",
-    "en": "Trunk context:"
-  },
-  "ui.locale": {
-    "zh": "zh-CN",
-    "en": "en"
   },
   "ui.trunk": {
     "zh": "主干",
@@ -1731,10 +1223,6 @@
     "zh": "检查新版并更新 uv tool 安装。",
     "en": "Check GitHub Releases and update a uv tool installation."
   },
-  "open the conversation on the canvas (browser) instead of the terminal.": {
-    "zh": "在浏览器画布中打开会话。",
-    "en": "Open the session in the browser canvas."
-  },
   "print the exact context the next turn would send, grafts included.": {
     "zh": "打印下一轮即将发送的上下文，包含嫁接内容。",
     "en": "Print the next context, including grafts."
@@ -1778,10 +1266,6 @@
   "匹配到多个会话，请输入更长的 ID": {
     "zh": "匹配到多个会话，请输入更长的 ID",
     "en": "Multiple sessions match; enter a longer ID"
-  },
-  "错误：{error}": {
-    "zh": "错误：{error}",
-    "en": "Error: {error}"
   },
   "文件不存在或不是普通文件：{name}": {
     "zh": "文件不存在或不是普通文件：{name}",
@@ -1943,14 +1427,6 @@
     "zh": "Esc 或回车返回",
     "en": "Esc or Enter to return"
   },
-  "画布已关闭，请在终端继续此会话": {
-    "zh": "画布已关闭，请在终端继续此会话",
-    "en": "Canvas is closed; continue this session in the terminal"
-  },
-  "会话位置已变化，请重新发送": {
-    "zh": "会话位置已变化，请重新发送",
-    "en": "The session position changed; please send again"
-  },
   "没有可重试的原始请求": {
     "zh": "没有可重试的原始请求",
     "en": "No original request is available to retry"
@@ -1970,10 +1446,6 @@
   "重新运行最新一轮，保留原始输入，不带入旧回复": {
     "zh": "重新运行最新一轮，保留原始输入，不带入旧回复",
     "en": "Run the latest turn again with its original input, excluding the old response"
-  },
-  "请先处理附件草稿或等待提交完成": {
-    "zh": "请先处理附件草稿或等待提交完成",
-    "en": "Handle the attachment draft or wait for submission to finish first"
   },
   "会话指令已冻结，请新建会话以应用不同的应用层指令": {
     "zh": "会话指令已冻结，请新建会话以应用不同的应用层指令",

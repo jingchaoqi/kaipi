@@ -867,9 +867,7 @@ class Terminal:
                     self.write(
                         " " * indent + f"\033[48;2;59;66;64m{style}{line}{padding}{cli.RESET}"
                     )
-            elif kind == "out":
-                pass  # kept in the node; /canvas can expand the complete output
-            else:
+            elif kind != "out":  # Tool output stays in the node.
                 if kind == "ledger":
                     self.flush_answer()
                     self.write("")
@@ -1086,8 +1084,7 @@ class Terminal:
         return line
 
 
-def loop(s: core.Session) -> str:
-    """The tty loop. Returns "canvas" when the user hands the session to the canvas."""
+def loop(s: core.Session) -> None:
     t = Terminal(s)
     if s.leaf:
         t.replay()
@@ -1105,7 +1102,7 @@ def loop(s: core.Session) -> str:
             else:
                 t.echo(line)
         except (EOFError, KeyboardInterrupt):
-            return "quit"
+            return
         if not line:
             continue
         following = ""
@@ -1138,14 +1135,10 @@ def loop(s: core.Session) -> str:
                         "/restore",
                         "/rewind",
                         "/resume",
-                        "/canvas",
-                        "/cli",
                     }
                     or (head == "/trunk" and len(line.split()) > 1)
                 ):
                     raise ValueError(tr("请先处理待发送队列，再切换会话或修改节点"))
-                if head in ("/canvas", "/cli"):
-                    return "canvas"
                 if head == "/retry":
                     if len(line.split()) != 1:
                         raise ValueError(tr("用法：/retry（不带参数）"))
@@ -1166,7 +1159,7 @@ def loop(s: core.Session) -> str:
                         "/help", views.cmd_help(s, commands=[*views.COMMANDS, QUEUE_COMMAND])
                     )
                 elif not command_ui.run(s, line[1:].split()):
-                    return "quit"
+                    return
                 elif head == "/new":
                     t = Terminal(s)
                 elif s.log.path != previous:
@@ -1178,7 +1171,7 @@ def loop(s: core.Session) -> str:
             else:
                 following = t.turn(line)
         except (EOFError, KeyboardInterrupt):
-            return "quit"
+            return
         except (typer.BadParameter, ValueError) as e:
             print(f"{cli.RED}{e}{cli.RESET}")
         line = following

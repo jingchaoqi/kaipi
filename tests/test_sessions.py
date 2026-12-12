@@ -174,8 +174,8 @@ def test_invalid_title_is_not_saved_or_displayed_on_exit(
     assert session.log.state.titles == [(Title.model, Usage(output=7))]
     assert core.session_title(session.log.state) == "你好"
     assert "你好" in views.session_rows(session.cwd)[0][1]
-    monkeypatch.setattr(cli, "interactive", lambda _: "quit")
-    cli.run_surfaces(session, "cli")
+    monkeypatch.setattr(cli, "interactive", lambda _: None)
+    cli.run_session(session)
     output = capsys.readouterr().out
     assert "你好 |" in output and response not in output
 

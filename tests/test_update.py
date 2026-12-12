@@ -211,10 +211,9 @@ def test_version_and_handoff_save_before_install(
     plan = update.Plan("uv", Path("/tool/kaipi"), Path("/cache/test.whl"), "v0.1.3")
     monkeypatch.setattr(update, "prepare", lambda emit: plan)
 
-    def surface(session: core.Session) -> str:
-        core.set_lock(session.cwd, "cli")
+    def interactive(session: core.Session) -> None:
+        assert (session.cwd / ".kaipi/lock.json").is_file()
         cli.slash(session, ["update"])
-        return "quit"
 
     def installed(p: update.Plan, *, resume: str) -> None:
         assert p == plan and resume == s.log.path.stem
@@ -224,9 +223,9 @@ def test_version_and_handoff_save_before_install(
             json.loads((tmp_path / ".kaipi/cursor.json").read_text())["session"] == s.log.path.name
         )
 
-    monkeypatch.setattr(cli, "interactive", surface)
+    monkeypatch.setattr(cli, "interactive", interactive)
     monkeypatch.setattr(update, "install", installed)
-    cli.run_surfaces(s, "cli")
+    cli.run_session(s)
 
 
 def test_queued_update_preserves_unsent_draft(
@@ -257,5 +256,5 @@ def test_queued_update_preserves_unsent_draft(
 
     monkeypatch.setattr(tui, "Terminal", Terminal)
     monkeypatch.setattr(update, "prepare", lambda emit: pytest.fail("must retain the draft"))
-    assert tui.loop(core.Session(tmp_path)) == "quit"
+    tui.loop(core.Session(tmp_path))
     assert prompts == ["", "未发送的草稿"]

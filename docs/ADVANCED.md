@@ -5,21 +5,18 @@ running kaipi against a real endpoint, or working on kaipi itself.
 
 ## Application boundary
 
-The `kaipi` distribution contains the core and the built-in CLI. Canvas remains bundled,
-using the same core rather than calling CLI internals. Future clients can wrap the product
-without implementing their own agent loop or session format.
+The `kaipi` distribution contains the core and the built-in CLI. Applications can use
+`kaipi.core` directly to run turns and reopen saved sessions.
 
 - `core.py`: `Session`, synchronous `run_input`, background `Session.start`, stop,
   structured events, snapshots and persisted session operations.
 - Existing domain modules: context, graph, providers, attachments, ledger and storage.
 - `views.py`: shared slash syntax and text rendering; no direct state writes.
 - `cli.py`, `tui.py`, `configuration.py`: terminal entry points and interaction.
-- `server.py`, `canvas.html`: HTTP/SSE and browser interaction.
 
-Core operations return data, not terminal output. For example, `session.go("N1")` moves
-and saves the cursor; the CLI formats a confirmation and Canvas refreshes its state.
-The same stored session can be reopened by either interface. `core.Event` carries model
-and tool text or semantic lifecycle events; each interface renders them in its own way.
+For example, `session.go("N1")` moves and saves the cursor. The CLI formats a
+confirmation. Other clients can read `session.state()` to refresh their view.
+`core.Event` carries model output, tool output and lifecycle events.
 
 Applications can supplement the system prompt when creating a session:
 
@@ -47,40 +44,11 @@ attempt. No retry suggestion is emitted on success.
 This is a module boundary within one installation and process. Independent process
 attachment, background-service lifetime and a versioned external protocol are future work.
 
-## Local HTTP API
+## Workspace lock
 
-The canvas is served by the same process that runs the session, on `127.0.0.1` with a
-random port (`KAIPI_PORT` overrides it). There is no separate server to start and nothing
-leaves the machine.
-
-The API can run bash, so it is guarded accordingly: a loopback `Host` with a matching
-port, a matching `Origin`, a per-run token that only the URL kaipi opened carries, and a
-JSON content type. A page you already had open, a page that guessed the port, and another
-process on the machine are all refused.
-
-Endpoints: `GET /api/state`, `GET /api/node/<id>`, `GET /api/preview?src=&tools=`,
-`GET /api/rewind?id=`, `GET /api/events` (SSE), `POST /api/turn {text, explore}`,
-`/api/command {line}`, `/api/go`, `/api/archive`, `/api/restore`, `/api/pin`,
-`/api/rewind {id, mode}`, `/api/pending {edges}`, `/api/reset`, `/api/handoff`,
-`/api/stop`, `POST /api/retry {}`. The retry route accepts no node id or other parameters;
-`GET /api/state` includes `retryable`. Busy/changed-position requests return 409 and a
-closed Canvas returns 410. Original submissions are stored by the core, not the client.
-
-The canvas folds a command's output to its first four lines and expands it on a click; the
-terminal prints the same four and says how many it kept back, since scrollback cannot be
-folded open again once printed. Neither truncates what is stored: the whole output is in
-the node payload, and `GET /api/node/<id>` returns it.
-
-`/api/stop` is the one call accepted while a turn is running - everything else is refused
-with 409 until it ends. It sets the turn's stop flag; the turn ends at the next step
-boundary, the running command is killed with its process group, and the node is recorded
-as `aborted`: billed, kept for display, never assembled into another request.
-
-## Surfaces and the lock
-
-A session is open on exactly one surface at a time. The terminal prompt closes while the
-canvas is open and reopens when the canvas sends `/cli`; a second `kaipi` in the same
-directory is refused while either surface holds the session (`.kaipi/lock.json`).
+An interactive CLI session records its process ID in `.kaipi/lock.json`. Another
+`kaipi` process in that directory can still run read-only commands such as `kaipi tree`.
+Commands that change the session must wait until the first process exits.
 
 ## The exploration guard
 
@@ -111,13 +79,11 @@ never leave the trunk's cache namespace.
 ## Build
 
 ```sh
-uv build      # dist/kaipi-0.1.0-py3-none-any.whl and dist/kaipi-0.1.0.tar.gz
+uv build
 ```
 
-Pure Python: nothing is compiled. The wheel must contain `kaipi/canvas.html` and
-`kaipi/pricing.toml` — an installed kaipi has no repo root to find them in, and CI installs
-the built wheel into a clean environment and imports both, because a missing package file
-crashed kaipi on its first run once already.
+CI installs the wheel in a clean environment and checks for `kaipi/pricing.toml`
+and `kaipi/locales/messages.json`. Both files are required at runtime.
 
 ## Checks
 
@@ -191,8 +157,6 @@ All four are in the test suite. A mock run proves kaipi's requests are well form
 prefixes are stable and shared; it cannot tell you whether the live API accepts them or
 what its cache really does. Only a key answers that.
 
-`scripts/canvas_e2e.py` drives the canvas in a real Chromium against the same mock.
-
 ## Attachments
 
 Terminal attachment gestures are explicit: paste an entire file selection (paths may be
@@ -200,16 +164,12 @@ quoted, shell-escaped, or file:// URLs) or press Ctrl-V to read the clipboard. T
 Cmd-V / Ctrl-Shift-V is handled by the terminal emulator and may transmit text only;
 use Ctrl-V for raw clipboard images. A remote SSH process reads its own machine's
 clipboard, not the local desktop. macOS uses its native pasteboard; Linux uses
-`wl-paste` (wl-clipboard) or `xclip`. If neither is available, paste file paths or use
-Canvas. Attachments appear as editable markers; Backspace at the end removes a marker.
+`wl-paste` (wl-clipboard) or `xclip`. If neither is available, paste file paths.
+Attachments appear as editable markers. Backspace at the end removes a marker.
 Deleting its marker excludes the attachment from submission. Only a whole pasted file
 selection is recognized: mentioning a path within normal prose does not read that file.
 
-Canvas supports ordinary clipboard image/file paste, a file chooser and external file
-drop. These files share the question's next node, and attach separately from node graft
-chips. Expanded records show images and document/text attachment entries.
-
-The same backend detects file contents for both surfaces. Pillow and pillow-heif decode
+Pillow and pillow-heif decode
 raster images including HEIC/HEIF, AVIF, TIFF and BMP, even with no extension or an
 incorrect filename. Valid, already-compatible PNG/JPEG/WebP are preserved when they
 need no transformations. Other images are normalized to PNG, with JPEG fallback for
@@ -218,7 +178,7 @@ alpha is retained. Images may be downscaled to fit pixel and encoded-payload lim
 Conversions are described in the draft and frozen into the message, with the original
 filename. Multi-image files are expanded in order, preserving all frames and available
 frame durations; they are rejected explicitly when limits would require dropping frames.
-Drafts show compact `[image1]` / `[file1]` markers; expanded history shows images.
+Drafts and replayed questions show compact `[image1]` and `[file1]` markers.
 
 PDFs remain native documents so layout and diagrams are available to a capable model.
 UTF-8 code/text stays verbatim. Other local documents use MarkItDown converters (Word,
@@ -236,14 +196,13 @@ must be reduced before attaching. A file can contain at most eight image frames 
 message at most sixteen images. Decoding permits 64 million pixels per frame and a
 4096-pixel long edge in normalized output. Extracted text permits 128 KiB per file;
 document archives permit 20 MiB uncompressed content. OOXML Excel is limited to 50,000
-cells overall and 10,000 rows per sheet. The local JSON request cap is 56 MiB to allow
-base64 overhead. Conversion is local and runs off the input loop; only the normalized
-snapshot is sent to the selected model and stored in the session log. History never
-re-reads original files or repeats conversion after an upgrade.
+cells overall and 10,000 rows per sheet. Conversion runs locally off the input loop.
+Only the normalized snapshot is sent to the selected model and stored in the session
+log. History never re-reads original files or repeats conversion after an upgrade.
 
 The implementation is isolated in `kaipi/attachments/`. Its only parsing boundary is
 `parse(name, raw_bytes) -> (content_blocks, summary)`; a host can replace
 `kaipi.attachments.parse` at startup with a function of the same signature, raising
 `ValueError` for unsupported input. The default implementation loads image/document
-libraries only when needed. Both UIs prepare snapshots before the agent receives them;
-changing the parser never changes existing drafts or logged payloads.
+libraries only when needed. The terminal prepares snapshots before the agent receives
+them. Changing the parser never changes existing drafts or logged payloads.

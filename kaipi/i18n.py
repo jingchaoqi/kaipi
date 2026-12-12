@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import html
 import json
 import re
 from functools import lru_cache
@@ -46,24 +45,6 @@ def tr(message: str, **values: object) -> str:
     """Source strings are message IDs (gettext style); substitutions stay untouched."""
     translated = messages().get(message, {}).get(language(), message)
     return translated.format(**values) if values else translated
-
-
-def canvas_page(source: str) -> bytes:
-    """Expand only marked static UI copy; session content never passes through here."""
-
-    def replace(match: re.Match[str]) -> str:
-        text = tr(match[2])
-        if match[1] == "html":
-            return html.escape(text, quote=True)
-        return (
-            json.dumps(text, ensure_ascii=False)[1:-1]
-            .replace("'", "\\u0027")
-            .replace("`", "\\u0060")
-            .replace("$", "\\u0024")
-            .replace("<", "\\u003c")
-        )
-
-    return re.sub(r"\{\{(html|js):(.+?)\}\}", replace, source).encode()
 
 
 def attachment_summary(text: str) -> str:

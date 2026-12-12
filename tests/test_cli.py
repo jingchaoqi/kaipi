@@ -94,27 +94,28 @@ def test_bad_node_ref(repo: Path) -> None:
     assert out.exit_code != 0
 
 
-def test_handoff_between_surfaces(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from kaipi import server
+def test_retired_commands_leave_the_terminal_usable(repo: Path) -> None:
+    runner = CliRunner()
+    assert runner.invoke(cli.app, ["canvas"]).exit_code == 2
+    result = runner.invoke(cli.app, ["-c"], input="/canvas\n/cli\nhello\n/quit\n")
+    assert result.exit_code == 0, result.output
+    assert "未知命令 /canvas" in result.output and "未知命令 /cli" in result.output
+    assert "echo:hello" in result.output and len(core.Session(repo).log.state.nodes) == 1
+    assert not (repo / ".kaipi" / "lock.json").exists()
 
-    calls: list[str] = []
 
-    def fake_serve(s: core.Session, port: int = 0, *, open_browser: bool = True) -> str:
-        calls.append("canvas")
-        return "http://127.0.0.1:1/"
-
-    monkeypatch.setattr(server, "serve", fake_serve)
-    r = CliRunner()
-    # CLI -> /canvas hands off (prompt closes) -> canvas returns -> CLI prompt again -> /quit
-    out = r.invoke(cli.app, ["-c"], input="hello\n/canvas\n/quit\n")
-    assert out.exit_code == 0, out.output
-    assert calls == ["canvas"]
-    assert "画布已在浏览器打开" in out.output
-    assert "会话已回到当前终端" in out.output
-    assert not (repo / ".kaipi" / "lock.json").exists()  # released on exit
-    # `kaipi canvas` starts on the canvas, then drops into the CLI when it comes back
-    out = r.invoke(cli.app, ["canvas"], input="/quit\n")
-    assert out.exit_code == 0 and calls == ["canvas", "canvas"]
+def test_cli_continues_a_session_created_by_another_client(repo: Path) -> None:
+    session = core.Session(repo, new=True)
+    question = core.input_text("notes [file1]", [{"name": "notes.txt", "data": "YWJj"}])
+    root, _ = core.run_input(session, question)
+    before = session.log.path.read_bytes()
+    result = CliRunner().invoke(cli.app, ["-r", session.log.path.stem], input="next\n/quit\n")
+    assert result.exit_code == 0, result.output
+    assert "notes [file1]" in result.output and "echo:next" in result.output
+    resumed = core.Session(repo)
+    assert resumed.log.path.read_bytes().startswith(before)
+    assert resumed.leaf and resumed.log.state.nodes[resumed.leaf].parent_id == root
+    assert resumed.state()["nodes"][0]["attachments"]
 
 
 def test_refuses_when_open_elsewhere(repo: Path) -> None:
@@ -127,7 +128,7 @@ def test_refuses_when_open_elsewhere(repo: Path) -> None:
     )
     try:
         out = CliRunner().invoke(cli.app, ["go", "x"])
-        assert out.exit_code == 1 and "会话正在画布" in out.output
+        assert out.exit_code == 1 and f"进程 {os.getppid()}" in out.output
         assert CliRunner().invoke(cli.app, ["tree"]).exit_code == 0  # read-only still fine
     finally:
         core.release_lock(repo)
@@ -607,6 +608,7 @@ def test_slash_completion_offers_commands_then_node_ids(repo: Path) -> None:
     assert all_names == ["/help"] + [f"/{n}" for n, _, _ in views.COMMANDS if n != "help"] + [
         "/continue"
     ]
+    assert offers("/canvas") == offers("/cli") == []
     assert offers("//") == [] and offers("/ ") == []
     names = [d.split()[0] for d, _ in offers("/r")]
     assert names == [f"/{n}" for n, _, _ in views.COMMANDS if n.startswith("r")]
@@ -1090,7 +1092,7 @@ def test_new_discards_queued_old_inputs_and_recreates_terminal(
             return ""
 
     monkeypatch.setattr(tui, "Terminal", Terminal)
-    assert tui.loop(s) == "quit"
+    tui.loop(s)
     assert len(terminals) == 2 and asked == ["old question", "new question"]
 
 
@@ -1125,7 +1127,7 @@ def test_every_kaipi_is_a_fresh_conversation_unless_resumed(repo: Path) -> None:
 
 def test_nodes_are_shown_and_addressed_by_number(repo: Path) -> None:
     """N1, N2, ... in creation order is what the tree shows and what commands take; the
-    internal id still resolves by prefix or suffix, and is what the canvas API speaks."""
+    internal id still resolves by prefix or suffix."""
     r = CliRunner()
     out = r.invoke(cli.app, [], input="one\ntwo\n/tree\n/go N1\n/go 2\n/go n1\n/quit\n")
     assert out.exit_code == 0, out.output
@@ -1578,7 +1580,7 @@ def test_exit_shows_exact_resumable_session(repo: Path, exit_command: str) -> No
 
 
 @pytest.mark.parametrize("tty", [False, True])
-@pytest.mark.parametrize("mode", ["new", "continue", "resume", "canvas"])
+@pytest.mark.parametrize("mode", ["new", "continue", "resume"])
 def test_start_clears_terminal_before_onboarding_and_session_output(
     repo: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1593,23 +1595,18 @@ def test_start_clears_terminal_before_onboarding_and_session_output(
     session.save()
     monkeypatch.setattr(sys.stdout, "isatty", lambda: tty)
     monkeypatch.setattr(cli, "onboard", lambda: typer.echo("onboarding"))
-    monkeypatch.setattr(cli, "run_surfaces", lambda s, surface: typer.echo(f"opened {surface}"))
-    if mode == "canvas":
-        cli.canvas()
-    else:
-        cli.main(
-            typer.Context(get_command(cli.app)),
-            cont=mode == "continue",
-            resume=session.log.path.stem if mode == "resume" else None,
-        )
+    monkeypatch.setattr(cli, "run_session", lambda s: typer.echo("opened cli"))
+    cli.main(
+        typer.Context(get_command(cli.app)),
+        cont=mode == "continue",
+        resume=session.log.path.stem if mode == "resume" else None,
+    )
     output = capsys.readouterr().out
     clear = "\033[2J\033[3J\033[H"
     assert output.count(clear) == int(tty)
     if tty:
         assert output.startswith(clear)
-    assert output.endswith("opened canvas\n" if mode == "canvas" else "opened cli\n")
-    if mode != "canvas":
-        assert output.index("onboarding") < output.index("opened cli")
+    assert output.endswith("onboarding\nopened cli\n")
 
 
 @pytest.mark.parametrize("tty", [False, True])
@@ -1634,10 +1631,9 @@ def test_exit_clears_terminal_and_shows_local_summary(
         session.pricing.models["fake"] = ledger.Price(input=1, output=2)
     before = session.log.path.read_bytes()
 
-    def quit(s: core.Session) -> str:
-        core.set_lock(repo, "cli")
+    def quit(s: core.Session) -> None:
+        assert (s.cwd / ".kaipi" / "lock.json").is_file()
         typer.echo("old session display")
-        return "quit"
 
     def forbidden(*args: object, **kwargs: object) -> None:
         raise AssertionError("Exit summary must not call a model")
@@ -1645,7 +1641,7 @@ def test_exit_clears_terminal_and_shows_local_summary(
     monkeypatch.setattr(cli, "interactive", quit)
     monkeypatch.setattr(session, "_build", forbidden)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: tty)
-    cli.run_surfaces(session, "cli")
+    cli.run_session(session)
     output = capsys.readouterr().out
     clear = "\033[2J\033[3J\033[H"
     assert (clear in output) == tty
@@ -1678,7 +1674,7 @@ def test_plain_ctrl_c_confirmation_and_resume_hint(
         raise KeyboardInterrupt
 
     monkeypatch.setattr("builtins.input", interrupt)
-    cli.run_surfaces(session, "cli")
+    cli.run_session(session)
     output = capsys.readouterr().out
     assert attempts == 2 and "再按一次 Ctrl+C" in output
     assert f"kaipi -r {session.log.path.stem}" in output

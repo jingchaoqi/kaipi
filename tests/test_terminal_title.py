@@ -59,7 +59,7 @@ def test_plain_loop_updates_title_only_on_supported_tty(
     monkeypatch.setenv("KAIPI_PLAIN", "1")
     lines = iter(["/rename 新名称", "/new", f"/resume {previous}", "/quit"])
     monkeypatch.setattr("builtins.input", lambda _: next(lines))
-    assert cli.interactive(s) == "quit"
+    cli.interactive(s)
     output = capsys.readouterr().out
     if tty and term != "dumb":
         for name in ("旧会话", "新名称"):

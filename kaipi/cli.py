@@ -82,23 +82,14 @@ def say(lines: list[str]) -> None:
         typer.echo(line)
 
 
-# --- surface lock: a session is open in exactly one place (CLI or canvas) at a time ----
-
-
 def refuse_if_open(cwd: Path) -> None:
-    h = core.lock_holder(cwd)
-    if h is not None:
-        where = (
-            tr("the canvas at {v0}", v0=h["url"])
-            if h.get("surface") == "canvas"
-            else tr("another terminal")
-        )
+    holder = core.lock_holder(cwd)
+    if holder is not None:
         typer.echo(
             tr(
-                "{RED}session is open in {where} (pid {v2}); /quit there first{RESET}",
+                "{RED}此目录已有会话正在运行（进程 {pid}），请先退出该会话。{RESET}",
                 RED=RED,
-                where=where,
-                v2=h["pid"],
+                pid=holder["pid"],
                 RESET=RESET,
             )
         )
@@ -135,13 +126,11 @@ OUT_LINES = 4  # of a command's output, in the terminal
 
 
 def preview(out: str, lines: int = OUT_LINES) -> str:
-    """A command's output, shortened. Terminal scrollback cannot be folded open again once
-    printed, so the terminal shows the head and says how much it kept back; the whole thing
-    is in the node, and the canvas expands it on a click."""
+    """Show the first few lines in plain terminals. The node retains the full result."""
     kept = out.rstrip("\n").split("\n")
     head = [ln[:200] for ln in kept[:lines]]
     if len(kept) > lines:
-        head.append(tr("… 还有 {v0} 行（/canvas 里点开看全部）", v0=len(kept) - lines))
+        head.append(tr("… 还有 {v0} 行", v0=len(kept) - lines))
     return f"{DIM}" + "\n".join(head) + RESET
 
 
@@ -301,16 +290,14 @@ def cli_turn(s: core.Session, text: str, *, explore: bool = False, retry: bool =
     after_turn(s, nid, dirty)
 
 
-def interactive(s: core.Session) -> str:
-    """The terminal loop. Returns "canvas" when the user hands the session to the canvas.
-    On a tty this is the fixed-bottom layout in `kaipi.tui`; anywhere else (a pipe, the
-    tests) a plain line loop that prints the status bar once."""
-    core.set_lock(s.cwd, "cli")
+def interactive(s: core.Session) -> None:
+    """Use the TUI on a tty and a plain line loop for piped input."""
     typer.echo(f"{DIM}{tr(views.HELP)}{RESET}")
     if sys.stdin.isatty() and sys.stdout.isatty() and not os.environ.get("KAIPI_PLAIN"):
         from kaipi import tui
 
-        return tui.loop(s)
+        tui.loop(s)
+        return
     try:
         import readline  # noqa: F401
     except ImportError:
@@ -332,11 +319,11 @@ def interactive(s: core.Session) -> str:
                 title = next_title
             line = input(f"{s.name(s.leaf)}> ").strip()
         except EOFError:
-            return "quit"
+            return
         except KeyboardInterrupt:
             now = time.monotonic()
             if exit_requested is not None and now - exit_requested < 3:
-                return "quit"
+                return
             exit_requested = now
             typer.echo(tr("\n再按一次 Ctrl+C 退出（3 秒内）；继续输入可取消"))
             continue
@@ -346,10 +333,8 @@ def interactive(s: core.Session) -> str:
         try:
             if line.startswith("/"):
                 previous = s.log.path
-                if line.split()[0] in ("/canvas", "/cli"):
-                    return "canvas"
                 if not slash(s, line[1:].split()):
-                    return "quit"
+                    return
                 if s.log.path != previous:
                     history.replay(s, lambda node, text: typer.echo(f"{node}> {text}"), print_hook)
             else:
@@ -358,35 +343,18 @@ def interactive(s: core.Session) -> str:
             typer.echo(f"{RED}{e}{RESET}")
 
 
-def run_surfaces(s: core.Session, surface: str) -> None:
-    """Alternate between the two surfaces until the user quits. Exactly one is open."""
-    from kaipi.server import serve
-
+def run_session(s: core.Session) -> None:
     upgrade: update.Plan | None = None
+    core.set_lock(s.cwd, "cli")
     try:
-        while True:
-            if surface == "canvas":
-                url = serve(s, int(os.environ.get("KAIPI_PORT", "0")))
-                clear_terminal()
-                typer.echo(tr("canvas at {url} closed; session is back in this terminal", url=url))
-                surface = "cli"
-            else:
-                if interactive(s) != "canvas":
-                    return
-                surface = "canvas"
-                typer.echo(
-                    tr(
-                        "{DIM}canvas opened in your browser; this prompt is closed "
-                        "until the canvas sends /cli (or press Ctrl-C here){RESET}",
-                        DIM=DIM,
-                        RESET=RESET,
-                    )
-                )
+        interactive(s)
     except update.Ready as ready:
         upgrade = ready.plan
     finally:
-        s.save()
-        core.release_lock(s.cwd)
+        try:
+            s.save()
+        finally:
+            core.release_lock(s.cwd)
         if not s.log.state.nodes and upgrade is None:
             s.log.path.unlink(missing_ok=True)
         if upgrade is None:
@@ -620,7 +588,7 @@ def main(ctx: typer.Context, cont: ContinueOpt = False, resume: ResumeOpt = None
     if ctx.invoked_subcommand is None:
         clear_terminal()
         onboard()
-        run_surfaces(_open(cont, resume), "cli")
+        run_session(_open(cont, resume))
 
 
 @app.command(cls=LocalizedCommand)
@@ -640,14 +608,6 @@ def update_command() -> None:
     except (OSError, ValueError) as e:
         typer.echo(str(e), err=True)
         raise typer.Exit(1) from e
-
-
-@app.command(cls=LocalizedCommand)
-def canvas(cont: ContinueOpt = False, resume: ResumeOpt = None) -> None:
-    """open the conversation on the canvas (browser) instead of the terminal."""
-    clear_terminal()
-    onboard()
-    run_surfaces(_open(cont, resume), "canvas")
 
 
 @app.command(cls=LocalizedCommand)

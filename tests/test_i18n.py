@@ -19,7 +19,7 @@ from prompt_toolkit.output import DummyOutput
 from prompt_toolkit.utils import get_cwidth
 from typer.testing import CliRunner
 
-from kaipi import cli, configuration, context, core, i18n, providers, server, settings, tui, views
+from kaipi import cli, configuration, context, core, i18n, providers, settings, tui, views
 from tests.conftest import Builder
 
 
@@ -173,21 +173,18 @@ def test_language_does_not_change_model_context_or_history(tmp_path: Path) -> No
         settings.save({"language": lang})
         requests.append(context.build(session.log.state, session.leaf, [], "next input"))
         assert session.log.path.read_bytes() == before
-        assert server.transcript(session.log.state.nodes[root])[0]["text"] == "未知 /help"
+        assert context.user_input(session.log.state.nodes[root]) == "未知 /help"
     assert requests[0] == requests[1]
     assert "unrelated branch" not in str(requests[1].messages)
-    assert i18n.tr("错误：{error}", error="未知") == "Error: 未知"
+    assert plain(cli.preview("未知\n2\n3\n4", lines=1)) == "未知\n… 3 more lines"
 
 
 @pytest.mark.parametrize("lang", ["zh", "en"])
-def test_canvas_and_cli_help_use_selected_language(lang: str) -> None:
+def test_cli_help_uses_selected_language(lang: str) -> None:
     settings.save({"language": lang})
-    page = i18n.canvas_page(server.CANVAS_HTML.read_text()).decode()
-    assert "{{html:" not in page and "{{js:" not in page
-    assert ('lang="en"' if lang == "en" else 'lang="zh-CN"') in page
-    assert ("Session returned to the terminal" if lang == "en" else "会话已移交到终端") in page
     help_output = CliRunner().invoke(cli.app, ["--help"])
     assert help_output.exit_code == 0, help_output.output
+    assert "canvas" not in help_output.output.lower()
     assert ("start a session" if lang == "en" else "在当前目录开始新会话") in help_output.output
     assert (
         "Resume the most recent session" if lang == "en" else "接上最近的那个会话"
@@ -226,16 +223,3 @@ def test_attachment_draft_translation_preserves_model_payload() -> None:
     assert i18n.attachment_summary("GIF → PNG · 2 帧全部保留 · 帧时长(ms): 100,200") == (
         "GIF → PNG · all 2 frames kept · frame durations (ms): 100,200"
     )
-
-
-def test_canvas_copy_is_escaped_in_its_source_context(monkeypatch: pytest.MonkeyPatch) -> None:
-    settings.save({"language": "en"})
-    malicious = "</script>'` ${alert(1)} &"
-    monkeypatch.setitem(i18n.messages(), "test.copy", {"en": malicious, "zh": malicious})
-    page = i18n.canvas_page(
-        '<p>{{html:test.copy}}</p><script>const x = "{{js:test.copy}}";</script>'
-    ).decode()
-    assert "&lt;/script&gt;" in page and "&#x27;" in page
-    script = page.split("<script>")[1]
-    assert script.count("</script>") == 1
-    assert "${alert" not in script and "`" not in script
