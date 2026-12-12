@@ -459,6 +459,7 @@ answer from the summary and the next input area's rule.
 
 Terminal lists align columns using the widest displayed cell in the current list,
 ignoring ANSI styling and counting Chinese characters at their terminal width.
+Menus keep the selected row visible even when the terminal cannot report the cursor position.
 Settings recalculate the layout immediately when the interface language changes.
 
 Interactive slash commands do not echo into the conversation. Query commands (`/help`,

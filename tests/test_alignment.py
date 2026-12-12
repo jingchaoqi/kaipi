@@ -40,14 +40,21 @@ def test_settings_values_align_in_rendered_menu(
     settings.save({"language": lang})
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     original = Application.run
-    frames: list[str] = []
+    frames: list[list[str]] = []
 
     def run(app: Application[Any], **kwargs: Any) -> Any:
         def rendered(app: Application[Any]) -> None:
             if app.is_done:
                 return
-            control = app.layout.current_control
-            frames.append(fragment_list_to_text(to_formatted_text(control.text)))  # type: ignore[attr-defined]
+            screen = app.renderer.last_rendered_screen
+            assert screen is not None
+            width = app.output.get_size().columns
+            frames.append(
+                [
+                    "".join(screen.data_buffer[y][x].char for x in range(width))
+                    for y in range(screen.height)
+                ]
+            )
             app.exit()
 
         app.after_render += rendered
@@ -57,11 +64,14 @@ def test_settings_values_align_in_rendered_menu(
     with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
         getattr(configuration, command)()
     assert frames
-    rows = frames[0].splitlines()
+    rows = frames[0]
     if command == "config":
         labels = [tr("每日自动检查更新"), tr("语言")]
+        notice = tr("修改立即保存并生效")
     else:
         labels = [tr(title) for title in settings.STATUSLINE_ITEMS.values()]
+        notice = tr("选择底部状态行要显示的元素")
+    assert notice in rows[len(labels) + 1]
     starts = []
     for label in labels:
         row = next(row for row in rows if label in row)

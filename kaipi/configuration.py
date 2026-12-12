@@ -1,29 +1,26 @@
-"""Provider/model configuration prompts; changes are saved only after input completes."""
+"""Configuration prompts and the persistence rules for each setting."""
 
 from __future__ import annotations
 
 import sys
 from collections.abc import Callable
-from functools import partial
 from typing import Any
 
 import httpx
 import typer
 from prompt_toolkit import PromptSession
-from prompt_toolkit.application import Application
 from prompt_toolkit.data_structures import Point
 from prompt_toolkit.filters import Always, Condition
 from prompt_toolkit.formatted_text import ANSI, StyleAndTextTuples, to_formatted_text
 from prompt_toolkit.key_binding import KeyBindings
-from prompt_toolkit.layout import HSplit, Layout, Window
+from prompt_toolkit.layout import HSplit, Window
 from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.layout.dimension import Dimension
 from prompt_toolkit.patch_stdout import patch_stdout
-from prompt_toolkit.styles import Style
 from prompt_toolkit.validation import Validator
-from prompt_toolkit.widgets import Label, RadioList
+from prompt_toolkit.widgets import Label
 
-from kaipi import catalog, i18n, ledger, settings, update
+from kaipi import catalog, i18n, ledger, menus, settings, update
 from kaipi.display import columns
 from kaipi.i18n import tr
 
@@ -35,153 +32,62 @@ def statusline() -> None:
         typer.echo(tr("请在交互终端中运行 kaipi statusline，或在对话中使用 /statusline"))
         return
     values = settings.statusline()
-    notice = tr("选择底部状态行要显示的元素")
 
-    def label(index: int) -> str:
-        return columns(
-            [
-                (tr(title), tr(settings.STATUSLINE_OPTIONS[key][values[key]]))
-                for key, title in settings.STATUSLINE_ITEMS.items()
-            ]
-        )[index]
+    def rows() -> dict[str, tuple[str, str]]:
+        return {
+            key: (tr(title), tr(settings.STATUSLINE_OPTIONS[key][values[key]]))
+            for key, title in settings.STATUSLINE_ITEMS.items()
+        }
 
-    choices = RadioList(
-        [(key, partial(label, i)) for i, key in enumerate(settings.STATUSLINE_ITEMS)],
-        select_on_focus=True,
-        open_character="",
-        select_character="▸",
-        close_character="",
-        show_cursor=False,
-    )
-    keys = KeyBindings()
-
-    @keys.add("left")
-    @keys.add("right")
-    def change(event: Any) -> None:
-        key = choices.current_value
+    def change(key: str, step: int) -> None:
         options = list(settings.STATUSLINE_OPTIONS[key])
-        step = 1 if event.key_sequence[-1].key == "right" else -1
         values[key] = options[(options.index(values[key]) + step) % len(options)]
 
-    @keys.add("escape", eager=True)
-    def save_and_back(event: Any) -> None:
-        nonlocal notice
-        try:
-            settings.save({"statusline": values})
-        except OSError:
-            notice = tr("保存失败，尚未退出；请重试，或 Ctrl+C 取消修改")
-            return
-        event.app.exit()
-
-    @keys.add("c-c")
-    @keys.add("c-d")
-    def cancel(event: Any) -> None:
-        event.app.exit()
-
-    app: Application[None] = Application(
-        layout=Layout(
-            HSplit(
-                [
-                    Label(tr("底部状态行")),
-                    HSplit([choices], height=Dimension(max=8)),
-                    Label(lambda: notice),
-                    Label(tr("↑↓ 选择 · ←→ 切换选项 · Esc 保存返回 · Ctrl+C 取消")),
-                ]
-            ),
-            focused_element=choices,
-        ),
-        key_bindings=keys,
-        style=Style.from_dict({"radio-selected": "bg:#30343b fg:#f3f4f6 bold"}),
-        erase_when_done=True,
+    menus.adjust(
+        "底部状态行",
+        rows,
+        change,
+        notice="选择底部状态行要显示的元素",
+        hint="↑↓ 选择 · ←→ 切换选项 · Esc 保存返回 · Ctrl+C 取消",
+        save=lambda: settings.save({"statusline": values}),
+        max_rows=8,
     )
-    app.ttimeoutlen = 0.1
-    try:
-        app.run()
-    except (EOFError, KeyboardInterrupt):
-        pass
 
 
 def config() -> None:
     if not sys.stdin.isatty():
         typer.echo(tr("请在交互终端中运行 kaipi config，或在对话中使用 /config"))
         return
-    notice = "修改立即保存并生效"
 
-    def label(index: int) -> str:
-        return columns(
-            [
-                (tr("每日自动检查更新"), tr("开") if settings.auto_check_updates() else tr("关")),
-                (tr("语言"), i18n.LANGUAGES[i18n.language()]),
-            ]
-        )[index]
-
-    choices = RadioList(
-        [
-            ("auto_check_updates", partial(label, 0)),
-            ("language", partial(label, 1)),
-        ],
-        select_on_focus=True,
-        open_character="",
-        select_character="▸",
-        close_character="",
-        show_cursor=False,
-    )
-    keys = KeyBindings()
-
-    @keys.add("left")
-    @keys.add("right")
-    def change(event: Any) -> None:
-        nonlocal notice
-        if choices.current_value == "language":
-            options = list(i18n.LANGUAGES)
-            step = 1 if event.key_sequence[-1].key == "right" else -1
-            selected = options[(options.index(i18n.language()) + step) % len(options)]
-            try:
-                settings.save({"language": selected})
-                notice = "修改立即保存并生效"
-            except OSError:
-                notice = "保存失败，设置未修改；请检查配置目录权限后重试"
-            return
-        enabled = event.key_sequence[-1].key == "right"
-        if enabled == settings.auto_check_updates():
-            return
-        try:
-            settings.set_auto_check_updates(enabled)
-        except OSError:
-            notice = "保存失败，设置未修改；请检查配置目录权限后重试"
-            return
-        notice = "修改立即保存并生效"
-        if enabled:
-            update.background(typer.echo)
-
-    @keys.add("escape", eager=True)
-    @keys.add("c-c")
-    @keys.add("c-d")
-    def back(event: Any) -> None:
-        event.app.exit()
-
-    app: Application[None] = Application(
-        layout=Layout(
-            HSplit(
-                [
-                    Label(lambda: tr("kaipi 设置")),
-                    choices,
-                    Label(lambda: tr(notice)),
-                    Label(lambda: tr("↑↓ 选择 · ←→ 修改 · 无需回车 · Esc 返回")),
-                ]
+    def rows() -> dict[str, tuple[str, str]]:
+        return {
+            "auto_check_updates": (
+                tr("每日自动检查更新"),
+                tr("开") if settings.auto_check_updates() else tr("关"),
             ),
-            focused_element=choices,
-        ),
-        key_bindings=keys,
-        style=Style.from_dict({"radio-selected": "bg:#30343b fg:#f3f4f6 bold"}),
-        erase_when_done=True,
-    )
-    app.ttimeoutlen = 0.1
+            "language": (tr("语言"), i18n.LANGUAGES[i18n.language()]),
+        }
+
+    def change(key: str, step: int) -> None:
+        if key == "language":
+            options = list(i18n.LANGUAGES)
+            selected = options[(options.index(i18n.language()) + step) % len(options)]
+            settings.save({"language": selected})
+            return
+        enabled = step > 0
+        if enabled != settings.auto_check_updates():
+            settings.set_auto_check_updates(enabled)
+            if enabled:
+                update.background(typer.echo)
+
     with patch_stdout(raw=True):
-        try:
-            app.run()
-        except (EOFError, KeyboardInterrupt):
-            pass
+        menus.adjust(
+            "kaipi 设置",
+            rows,
+            change,
+            notice="修改立即保存并生效",
+            hint="↑↓ 选择 · ←→ 修改 · 无需回车 · Esc 返回",
+        )
 
 
 def prompt(label: str, **kwargs: Any) -> Any:
@@ -234,44 +140,12 @@ def choose(rows: list[str], current: int = 0, *, title: str = "选择模型", hi
         if not 0 <= pick < len(rows):
             raise typer.BadParameter(tr("序号要在 1..{v0} 之间", v0=len(rows)))
         return pick
-    choices = RadioList(
+    return menus.select(
+        title,
         [(i, ANSI(row)) for i, row in enumerate(rows)],
-        default=current,
-        select_on_focus=True,
-        open_character="",
-        select_character="▸",
-        close_character="",
-        show_cursor=False,
+        current,
+        hint or tr("↑↓ 选择 · Enter 确认 · Esc 退出，不修改配置"),
     )
-    keys = KeyBindings()
-
-    @keys.add("enter", eager=True)
-    def accept(event: Any) -> None:
-        event.app.exit(result=choices.current_value)
-
-    @keys.add("escape", eager=True)
-    @keys.add("c-c")
-    @keys.add("c-d")
-    def cancel(event: Any) -> None:
-        event.app.exit(exception=KeyboardInterrupt())
-
-    app: Application[int] = Application(
-        layout=Layout(
-            HSplit(
-                [
-                    Label(title),
-                    HSplit([choices], height=Dimension(max=10)),
-                    Label(hint or tr("↑↓ 选择 · Enter 确认 · Esc 退出，不修改配置")),
-                ]
-            ),
-            focused_element=choices,
-        ),
-        key_bindings=keys,
-        style=Style.from_dict({"radio-selected": "bg:#30343b fg:#f3f4f6 bold"}),
-        erase_when_done=True,
-    )
-    app.ttimeoutlen = 0.1
-    return app.run()
 
 
 def choose_provider(rows: list[str]) -> int:
@@ -320,14 +194,14 @@ def choose_provider(rows: list[str]) -> int:
         ),
         validate_while_typing=False,
         erase_when_done=True,
-        style=Style.from_dict({"cursor-line": "bg:#30343b fg:#f3f4f6"}),
+        style=menus.STYLE,
     )
 
     def content() -> StyleAndTextTuples:
         fragments: StyleAndTextTuples = []
         index = selected(session.default_buffer.text)
         for i, row in enumerate(rows):
-            fragments.append(("", f"{'▸' if i == index else ' '} {i + 1:>2}. "))
+            fragments.append(("", f"{menus.MARK if i == index else ' '} {i + 1:>2}. "))
             fragments.extend(to_formatted_text(ANSI(row)))
             if i < len(rows) - 1:
                 fragments.append(("", "\n"))
@@ -339,7 +213,7 @@ def choose_provider(rows: list[str]) -> int:
             get_cursor_position=lambda: Point(0, selected(session.default_buffer.text) or 0),
             show_cursor=False,
         ),
-        height=Dimension(max=10),
+        height=Dimension(max=menus.MAX_ROWS),
         dont_extend_height=True,
         cursorline=Condition(lambda: selected(session.default_buffer.text) is not None),
     )

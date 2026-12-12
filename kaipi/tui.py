@@ -37,7 +37,7 @@ from prompt_toolkit.layout.menus import CompletionsMenu
 from prompt_toolkit.patch_stdout import patch_stdout
 from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import get_cwidth
-from prompt_toolkit.widgets import Label, RadioList
+from prompt_toolkit.widgets import Label
 from rich.console import Console
 from rich.markdown import Markdown
 from rich.padding import Padding
@@ -52,6 +52,7 @@ from kaipi import (
     graph,
     history,
     ledger,
+    menus,
     update,
     views,
 )
@@ -189,7 +190,7 @@ def pick_node(s: core.Session, *, rewind: bool = False) -> str | None:
                 max(1, width - 2),
                 collapse=False,
             )
-            fragments.append(("", ("▸ " if i == index else "  ") + text))
+            fragments.append(("", (menus.MARK + " " if i == index else "  ") + text))
             if i < len(rows) - 1:
                 fragments.append(("", "\n"))
         return FormattedText(fragments)
@@ -226,7 +227,10 @@ def pick_node(s: core.Session, *, rewind: bool = False) -> str | None:
                 [
                     Label(tr("回退到节点") if rewind else tr("会话树 · 选择继续的位置")),
                     Window(
-                        control, height=Dimension(max=10), dont_extend_height=True, cursorline=True
+                        control,
+                        height=Dimension(max=menus.MAX_ROWS),
+                        dont_extend_height=True,
+                        cursorline=True,
                     ),
                     Window(height=1),
                     Label(details),
@@ -239,7 +243,7 @@ def pick_node(s: core.Session, *, rewind: bool = False) -> str | None:
             ),
             focused_element=control,
         ),
-        style=Style.from_dict({"cursor-line": "bg:#30343b fg:#f3f4f6"}),
+        style=menus.STYLE,
         full_screen=False,
         erase_when_done=True,
     )
@@ -263,45 +267,13 @@ def pick_session(s: core.Session) -> str | None:
     def label(line: str) -> str:
         return short_line(line, max(1, get_app().output.get_size().columns - 5))
 
-    choices: RadioList[str] = RadioList(
-        [(p.stem, partial(label, line)) for p, line in rows],
-        default=s.log.path.stem,
-        select_on_focus=True,
-        open_character="",
-        select_character="▸",
-        close_character="",
-        show_cursor=False,
-    )
-    kb = KeyBindings()
-
-    @kb.add("enter", eager=True)
-    def accept(event: Any) -> None:
-        event.app.exit(result=choices.current_value)
-
-    @kb.add("escape", eager=True)
-    @kb.add("c-c")
-    @kb.add("c-d")
-    def cancel(event: Any) -> None:
-        event.app.exit(result=None)
-
-    app: Application[str | None] = Application(
-        layout=Layout(
-            HSplit(
-                [
-                    Label(tr("这个目录里的对话")),
-                    HSplit([choices], height=Dimension(max=10)),
-                    Label(tr("↑↓ 选择 · Enter 进入 · Esc 取消")),
-                ]
-            ),
-            focused_element=choices,
-        ),
-        key_bindings=kb,
-        style=Style.from_dict({"radio-selected": "bg:#30343b fg:#f3f4f6 bold"}),
-        full_screen=False,
-        erase_when_done=True,
-    )
     try:
-        return app.run()
+        return menus.select(
+            tr("这个目录里的对话"),
+            [(p.stem, partial(label, line)) for p, line in rows],
+            s.log.path.stem,
+            tr("↑↓ 选择 · Enter 进入 · Esc 取消"),
+        )
     except (EOFError, KeyboardInterrupt):
         return None
 
@@ -636,7 +608,7 @@ class Terminal:
             HSplit(
                 [
                     Window(),
-                    CompletionsMenu(max_height=10, scroll_offset=1),
+                    CompletionsMenu(max_height=menus.MAX_ROWS, scroll_offset=1),
                     Window(
                         FormattedTextControl(self.queue_rows),
                         height=lambda: (

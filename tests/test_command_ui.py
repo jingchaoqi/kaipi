@@ -54,13 +54,17 @@ def primary_screen(stream: io.StringIO) -> str:
 @pytest.mark.parametrize(
     "command", ["config", "go", "model", "provider", "resume", "rewind", "statusline", "tree"]
 )
+@pytest.mark.parametrize("cancel", ["\x1b", "\x03", "\x04"])
 def test_cancel_menu_leaves_no_conversation_output(
-    session: core.Session, command: str, monkeypatch: pytest.MonkeyPatch
+    session: core.Session, command: str, cancel: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with terminal(monkeypatch) as (pipe, stream):
         before = session.log.path.read_bytes(), providers.auth_file().read_bytes(), session.leaf
-        pipe.send_text("\x1b")
+        pipe.send_text(cancel)
         assert command_ui.run(session, views.parse_slash(f"/{command}"))
+        # With cursor reports disabled, the focused row must still be visible.
+        if command != "provider":  # provider starts with a blank number and no selection
+            assert "▸" in stream.getvalue()
         assert "previous conversation" in primary_screen(stream)
         assert "已取消" not in primary_screen(stream)
         assert "Esc" not in primary_screen(stream)
