@@ -302,21 +302,6 @@ def test_deleting_an_attachment_does_not_renumber_remaining_markers(
         assert [item.name for item in value.attachments] == ["more.png", "second.png"]
 
 
-def test_failed_file_batch_keeps_existing_draft(tmp_path: Path) -> None:
-    good = tmp_path / "a.txt"
-    good.write_text("ok")
-    bad = tmp_path / "b.bin"
-    bad.write_bytes(b"\xff\x00")
-    with create_app_session(output=DummyOutput()):
-        terminal = tui.Terminal(core.Session(tmp_path))
-        terminal.session.validate_while_typing = False
-        terminal.session.default_buffer.auto_suggest = None
-        terminal.session.default_buffer.text = "original question"
-        terminal.paste_text(f"{good} {bad}")
-        assert terminal.session.default_buffer.text == "original question"
-        assert not terminal.attachments and "无法解析" in terminal.notice
-
-
 def test_word_and_excel_attachments_extract_contents(tmp_path: Path) -> None:
     from datetime import date
     from zipfile import ZipFile
@@ -422,30 +407,42 @@ def test_system_clipboard_reads_files_and_image_targets(
     assert commands[0][0] == ("osascript" if platform == "darwin" else "wl-paste")
 
 
-def test_failed_clipboard_paste_keeps_question_and_does_not_auto_send(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("source", ["clipboard", "files", "clipboard-paths"])
+def test_failed_paste_keeps_question_and_does_not_auto_send(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
 ) -> None:
     import asyncio
 
     monkeypatch.setenv("TERM", "xterm-256color")
 
-    def fail() -> tuple[list[Attachment], str]:
+    good = tmp_path / "a.txt"
+    good.write_text("ok")
+    bad = tmp_path / "b.bin"
+    bad.write_bytes(b"\xff\x00")
+    paths = f'"{good}" "{bad}"'
+    paste = f"\x1b[200~{paths}\x1b[201~" if source == "files" else "\x16"
+    error = "clipboard unavailable" if source == "clipboard" else "无法解析"
+
+    def clipboard() -> tuple[list[Attachment], str]:
+        if source == "clipboard-paths":
+            return [], paths
         raise ValueError("clipboard unavailable")
 
-    monkeypatch.setattr(attachments, "clipboard", fail)
+    monkeypatch.setattr(attachments, "clipboard", clipboard)
     with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
         terminal = tui.Terminal(core.Session(tmp_path))
 
         async def submit() -> str:
             async def keys() -> None:
-                pipe.send_text("original question\x16\r")
+                pipe.send_text(f"original question{paste}\r")
                 for _ in range(100):
                     await asyncio.sleep(0.01)
-                    if terminal.notice == "clipboard unavailable":
+                    if error in terminal.notice:
                         break
-                assert terminal.notice == "clipboard unavailable"
+                assert error in terminal.notice
                 assert not terminal.session.app.is_done
                 assert terminal.session.default_buffer.text == "original question"
+                assert not terminal.attachments
                 pipe.send_text("\r")
 
             task = asyncio.create_task(keys())

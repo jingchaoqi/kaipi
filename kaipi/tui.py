@@ -15,6 +15,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from functools import partial
 from io import StringIO
+from pathlib import Path
 from queue import Empty, SimpleQueue
 from typing import Any
 
@@ -343,6 +344,25 @@ class QueuedInput:
     attachments: dict[str, attachments.Attachment]
 
 
+@dataclass
+class _Paste:
+    jobs: list[tuple[list[Path] | None, str | None]]
+    submit: bool = False
+
+
+def _read_paste(paths: list[Path] | None) -> tuple[list[attachments.Attachment], str]:
+    if paths is None:
+        items, text = attachments.clipboard()
+        if items:
+            return items, ""
+        if not text:
+            raise ValueError(tr("剪贴板为空"))
+        paths = attachments.pasted_paths(text)
+        if not paths:
+            return [], text
+    return [attachments.Attachment.read(p) for p in paths], ""
+
+
 class Terminal:
     def __init__(self, s: core.Session) -> None:
         self.s = s
@@ -373,82 +393,28 @@ class Terminal:
         self._attachment_seq = {"image": 0, "file": 0}
         self.notice = ""
         self._exit_requested_at: float | None = None
-        self._pasting = False
-        self._submit_after_paste = False
-        paste_jobs: list[
-            tuple[Callable[[], tuple[list[attachments.Attachment], str]], str | None]
-        ] = []
+        self._paste: _Paste | None = None
+        self._setup_prompt()
+
+    def _key_bindings(self) -> KeyBindings:
         kb = KeyBindings()
-
-        def start_paste(
-            event: Any,
-            load: Callable[[], tuple[list[attachments.Attachment], str]],
-            replace: str | None = None,
-        ) -> None:
-            paste_jobs.append((load, replace))
-            if self._pasting:
-                return
-            self._pasting = True
-            self._cancel_paste = False
-            self.notice = tr("正在读取附件…")
-
-            async def read() -> None:
-                ok = True
-                failure = ""
-                try:
-                    while paste_jobs:
-                        job, original = paste_jobs.pop(0)
-                        try:
-                            items, text = await asyncio.to_thread(job)
-                            if self._cancel_paste:
-                                paste_jobs.clear()
-                                self.notice = tr("已取消添加附件")
-                                break
-                            if items:
-                                buffer = self.session.default_buffer
-                                if original is not None and buffer.text == original:
-                                    buffer.text = ""
-                                self.add_attachments(items)
-                            elif text:
-                                self.paste_text(text)
-                                if self.notice and not self.notice.endswith(
-                                    tr(" · 回车发送 · 退格移除")
-                                ):
-                                    failure = self.notice
-                                    ok = False
-                            else:
-                                failure = tr("剪贴板为空")
-                                ok = False
-                        except (ValueError, OSError) as e:
-                            failure = str(e)
-                            ok = False
-                finally:
-                    if failure:
-                        self.notice = failure
-                    self._pasting = False
-                    submit, self._submit_after_paste = self._submit_after_paste, False
-                    event.app.invalidate()
-                if submit and ok:
-                    _enter(event)
-
-            event.app.create_background_task(read())
 
         @kb.add(Keys.BracketedPaste)
         def _paste(event: Any) -> None:
-            paths = attachments.pasted_paths(event.data)
-            if paths:
-                start_paste(event, lambda: ([attachments.Attachment.read(p) for p in paths], ""))
+            if paths := attachments.pasted_paths(event.data):
+                self._start_paste(paths)
             else:
-                self.paste_text(event.data)
+                self._insert_text(event.data)
 
         @kb.add("c-v", eager=True)
         def _clipboard(event: Any) -> None:
-            start_paste(event, attachments.clipboard)
+            self._start_paste()
 
         @kb.add("backspace")
         def _backspace(event: Any) -> None:
-            if self._pasting:
-                self._cancel_paste = True
+            if self._paste:
+                self._paste = None
+                self.notice = tr("已取消添加附件")
                 return
             buffer = event.current_buffer
             marker = next(
@@ -462,52 +428,10 @@ class Terminal:
 
         @kb.add("enter")
         def _enter(event: Any) -> None:
-            if self._pasting:
-                self._submit_after_paste = True
-                return
-            buffer = event.current_buffer
-            state = buffer.complete_state
-            if state and state.current_completion:
-                # Enter accepts the highlighted command or argument before submitting.
-                self._selecting = True
-                try:
-                    buffer.apply_completion(state.current_completion)
-                finally:
-                    self._selecting = False
-            text = buffer.text.strip()
-            if not text:
-                if not self.running:
-                    buffer.validate_and_handle()
-                return
-            question = _is_question(text)
-            if self.running and not question:
-                self.notice = tr("请等待当前轮次结束后再执行命令；Esc 可停止")
-                return
-            queueing = question and (self.running or self.paused or bool(self.pending))
-            if queueing and len(self.pending) >= QUEUE_LIMIT:
-                self.notice = tr(QUEUE_FULL)
-                return
-            # Some terminal emulators insert dragged file paths without bracketed paste.
-            # An entire file selection still counts as an explicit attachment gesture.
-            if not any(marker in buffer.text for marker in self.attachments):
-                paths = attachments.pasted_paths(buffer.text)
-                if paths:
-                    start_paste(
-                        event,
-                        lambda: ([attachments.Attachment.read(p) for p in paths], ""),
-                        replace=buffer.text,
-                    )
-                    self._submit_after_paste = True
-                    return
-            if not question and any(marker in text for marker in self.attachments):
-                self.notice = tr("附件请随问题发送；也可使用 /explore 问题")
-                return
-            if queueing:
-                items = {m: a for m, a in self.attachments.items() if m in text}
-                self.pending.append(QueuedInput(self.collect_input(text), items))
-                buffer.reset(append_to_history=True)
-                return
-            buffer.validate_and_handle()
+            if self._paste:
+                self._paste.submit = True
+            else:
+                self._submit(event.current_buffer)
 
         has_candidates = Condition(lambda: self.session.default_buffer.complete_state is not None)
 
@@ -580,14 +504,17 @@ class Terminal:
 
                 event.app.loop.call_later(3, expire)
 
+        return kb
+
+    def _setup_prompt(self) -> None:
         self.session: PromptSession[str] = PromptSession(
             message=self.message,
-            history=FileHistory(str(kaipi_dir(s.cwd) / "history")),
+            history=FileHistory(str(kaipi_dir(self.s.cwd) / "history")),
             bottom_toolbar=self.toolbar,
             completer=self.completer,
             complete_while_typing=False,
             reserve_space_for_menu=0,  # one line at rest; the menu makes room when it opens
-            key_bindings=kb,
+            key_bindings=self._key_bindings(),
             # the bar carries its own colours; the default reverse video would fight them
             style=Style.from_dict({"bottom-toolbar": "noreverse"}),
             refresh_interval=0,  # a timer is needed only while a turn runs
@@ -626,11 +553,96 @@ class Terminal:
         self.session.default_buffer.on_text_changed += self.refresh_completions
         self.session.default_buffer.on_cursor_position_changed += self.refresh_completions
 
-    def add_attachments(self, items: list[attachments.Attachment]) -> None:
+    def _submit(self, buffer: Buffer) -> None:
+        state = buffer.complete_state
+        if state and state.current_completion:
+            # Enter accepts the highlighted command or argument before submitting.
+            self._selecting = True
+            try:
+                buffer.apply_completion(state.current_completion)
+            finally:
+                self._selecting = False
+        text = buffer.text.strip()
+        if not text:
+            if not self.running:
+                buffer.validate_and_handle()
+            return
+        question = _is_question(text)
+        if self.running and not question:
+            self.notice = tr("请等待当前轮次结束后再执行命令；Esc 可停止")
+            return
+        queueing = question and (self.running or self.paused or bool(self.pending))
+        if queueing and len(self.pending) >= QUEUE_LIMIT:
+            self.notice = tr(QUEUE_FULL)
+            return
+        # Some terminal emulators insert dragged file paths without bracketed paste.
+        # An entire file selection still counts as an explicit attachment gesture.
+        items = {m: a for m, a in self.attachments.items() if m in text}
+        if not items and (paths := attachments.pasted_paths(buffer.text)):
+            self._start_paste(paths, replace=buffer.text)
+            return
+        if items and not question:
+            self.notice = tr("附件请随问题发送；也可使用 /explore 问题")
+            return
+        if queueing:
+            self.pending.append(QueuedInput(self.collect_input(text), items))
+            buffer.reset(append_to_history=True)
+            return
+        buffer.validate_and_handle()
+
+    @property
+    def _pasting(self) -> bool:
+        return self._paste is not None
+
+    def _start_paste(self, paths: list[Path] | None = None, *, replace: str | None = None) -> None:
+        if self._paste:
+            self._paste.jobs.append((paths, replace))
+            return
+        self._paste = _Paste([(paths, replace)], submit=replace is not None)
+        self.notice = tr("正在读取附件…")
+        self.session.app.create_background_task(self._read_pastes(self._paste))
+
+    async def _read_pastes(self, batch: _Paste) -> None:
+        failure = None
+        try:
+            while batch.jobs and self._paste is batch:
+                paths, original = batch.jobs.pop(0)
+                try:
+                    items, text = await asyncio.to_thread(_read_paste, paths)
+                    # Backspace can discard the whole batch while the worker is reading.
+                    if self._paste is not batch:
+                        return
+                    if items:
+                        self.add_attachments(items, replace=original)
+                    else:
+                        self._insert_text(text)
+                except (ValueError, OSError) as exc:
+                    failure = str(exc)
+        finally:
+            active = self._paste is batch
+            if active:
+                self._paste = None
+                self.session.app.invalidate()
+        if not active:
+            return
+        if failure is not None:
+            self.notice = failure
+        elif batch.submit:
+            self._submit(self.session.default_buffer)
+
+    def _insert_text(self, text: str) -> None:
+        self.notice = ""
+        self.session.default_buffer.insert_text(text.replace("\r\n", "\n").replace("\r", "\n"))
+
+    def add_attachments(
+        self, items: list[attachments.Attachment], *, replace: str | None = None
+    ) -> None:
         # Read/validate the whole batch first, so a bad file cannot leave a half-paste.
         buffer = self.session.default_buffer
         active = {m: a for m, a in self.attachments.items() if m in buffer.text}
         attachments.validate([*active.values(), *items])
+        if buffer.text == replace:
+            buffer.text = ""
         self.attachments = active
         for item in items:
             kind = item.kind
@@ -639,19 +651,6 @@ class Terminal:
             self.attachments[chip] = item
             buffer.insert_text(chip)
         self.notice = items[-1].name + " · " + items[-1].summary + tr(" · 回车发送 · 退格移除")
-
-    def paste_text(self, text: str) -> None:
-        self.notice = ""
-        try:
-            paths = attachments.pasted_paths(text)
-            if paths:
-                self.add_attachments([attachments.Attachment.read(path) for path in paths])
-            else:
-                self.session.default_buffer.insert_text(
-                    text.replace("\r\n", "\n").replace("\r", "\n")
-                )
-        except (ValueError, OSError) as e:
-            self.notice = str(e)
 
     def collect_input(self, text: str) -> str:
         markers = sorted((m for m in self.attachments if m in text), key=text.index)

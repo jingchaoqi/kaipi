@@ -209,6 +209,47 @@ def test_queue_header_and_pause_keep_input_position_without_capacity_counter(
         asyncio.run(check())
 
 
+@pytest.mark.parametrize("source", ["clipboard", "path"])
+@pytest.mark.parametrize("running", [False, True])
+def test_backspace_cancels_deferred_enter(
+    session: core.Session, monkeypatch: pytest.MonkeyPatch, source: str, running: bool
+) -> None:
+    path = session.cwd / "notes.txt"
+    path.write_text("private notes")
+    item = attachments.Attachment.read(path)
+    reads = 0
+
+    def read(path: Path) -> attachments.Attachment:
+        nonlocal reads
+        reads += 1
+        return item
+
+    monkeypatch.setattr(attachments.Attachment, "read", read)
+    monkeypatch.setattr(attachments, "clipboard", lambda: ([read(path)], ""))
+    with terminal(monkeypatch) as (pipe, _):
+        t = tui.Terminal(session)
+        t.running = running
+        draft = f'"{path}"' if source == "path" else "draft"
+
+        async def keys() -> None:
+            task = asyncio.create_task(t.session.prompt_async())
+            try:
+                await until(lambda: t.session.app.is_running)
+                paste = "" if source == "path" else "\x16"
+                pipe.send_text(draft + paste + "\r\x7f")
+                await until(lambda: task.done() or (bool(t.pending or t.notice) and not t._pasting))
+                assert not task.done() and not t.session.app.is_done and not t.pending
+                assert t.session.default_buffer.text == draft and not t.attachments
+                assert reads <= 1
+                assert t.notice == tr("已取消添加附件")
+            finally:
+                if t.session.app.is_running and not t.session.app.is_done:
+                    t.session.app.exit(result="")
+                await task
+
+        asyncio.run(keys())
+
+
 def test_turn_completion_waits_for_attachment_draft(
     session: core.Session, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

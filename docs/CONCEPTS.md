@@ -56,9 +56,10 @@ carry question/answer text and summaries as before, without copying binary attac
 The terminal recognizes complete pasted file selections (quoted/escaped paths or
 local file:// URLs), and Ctrl-V explicitly reads the local clipboard on macOS/Linux.
 Ordinary sentences mentioning paths are not implicitly read. Draft markers can be
-removed; queued submissions keep their own attachment snapshots. Enter during an
-in-flight clipboard read waits for it; successive pastes accumulate, including while a
-previous read is pending. Image and file markers use separate counters per submitted
+removed; queued submissions keep their own attachment snapshots. Enter waits for
+pending clipboard and file reads. Backspace cancels pending reads and any deferred
+submission, keeping the current draft. Late results cannot modify or submit it.
+Successive pastes accumulate in order. Image and file markers use separate counters per submitted
 draft (`[image1]`, `[image2]`, `[file1]`); removing a marker does not renumber the others.
 A failed read keeps the draft. Command submissions
 with attachments are rejected except `/explore`, which keeps the same attachments.
