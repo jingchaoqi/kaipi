@@ -108,9 +108,13 @@ def cmd_model(*, report: Callable[[str], None] = typer.echo) -> bool:
     return configuration.run(lambda: configuration.model(report=report))
 
 
+def _use_tui() -> bool:
+    return sys.stdin.isatty() and sys.stdout.isatty() and not os.environ.get("KAIPI_PLAIN")
+
+
 def pick_session(s: core.Session) -> str | None:
     """Use the keyboard menu on a tty, with a numbered fallback for plain input."""
-    if sys.stdin.isatty() and sys.stdout.isatty() and not os.environ.get("KAIPI_PLAIN"):
+    if _use_tui():
         from kaipi.tui import pick_session as picker
 
         return picker(s)
@@ -293,7 +297,7 @@ def cli_turn(s: core.Session, text: str, *, explore: bool = False, retry: bool =
 def interactive(s: core.Session) -> None:
     """Use the TUI on a tty and a plain line loop for piped input."""
     typer.echo(f"{DIM}{tr(views.HELP)}{RESET}")
-    if sys.stdin.isatty() and sys.stdout.isatty() and not os.environ.get("KAIPI_PLAIN"):
+    if _use_tui():
         from kaipi import tui
 
         tui.loop(s)
@@ -333,7 +337,7 @@ def interactive(s: core.Session) -> None:
         try:
             if line.startswith("/"):
                 previous = s.log.path
-                if not slash(s, line[1:].split()):
+                if not slash(s, views.parse_slash(line)):
                     return
                 if s.log.path != previous:
                     history.replay(s, lambda node, text: typer.echo(f"{node}> {text}"), print_hook)
@@ -392,16 +396,32 @@ def run_session(s: core.Session) -> None:
         update.install(upgrade, resume=s.log.path.stem)
 
 
-def slash(s: core.Session, argv: list[str], *, emit: Callable[[list[str]], None] = say) -> bool:
+def _pick_node(s: core.Session, name: str, emit: Callable[[list[str]], None]) -> str | None:
+    if name == "rewind" and not s.log.state.nodes:
+        typer.echo(tr("还没有可回退的节点"))
+        return None
+    if _use_tui():
+        from kaipi.tui import pick_node, pick_rewind
+
+        return pick_rewind(s) if name == "rewind" else pick_node(s)
+    emit(views.cmd_tree(s))
+    if name == "tree" or not s.log.state.nodes:
+        return None
+    ref: str = typer.prompt(tr("目标节点（回车取消）"), default="", show_default=False)
+    return ref
+
+
+def slash(s: core.Session, cmd: views.Slash, *, emit: Callable[[list[str]], None] = say) -> bool:
     """A slash command in the terminal. False means quit."""
-    if not argv:
-        return True
-    name, args = argv[0], argv[1:]
+    name, args = cmd.name, cmd.args
+    picker = cmd.spec.screen == "picker"
     match name:
-        case "quit" | "exit":
+        case "":
+            return True
+        case "quit":
             return False
         case "new":
-            out = views.verb(s, argv)
+            out = views.verb(s, cmd)
             clear_terminal()
             emit(out or [])
         case "provider":
@@ -410,55 +430,31 @@ def slash(s: core.Session, argv: list[str], *, emit: Callable[[list[str]], None]
         case "model":
             cmd_model(report=lambda text: emit([text]))
         case "config":
-            if args:
-                raise typer.BadParameter(tr("用法：/config（不带参数）"))
+            cmd.no_args(typer.BadParameter)
             config()
         case "statusline":
-            if args:
-                raise typer.BadParameter(tr("用法：/statusline（不带参数）"))
+            cmd.no_args(typer.BadParameter)
             statusline()
         case "update":
-            if args:
-                raise typer.BadParameter(tr("用法：/update（不带参数）"))
+            cmd.no_args(typer.BadParameter)
             plan = update.prepare(typer.echo)
             if plan:
                 raise update.Ready(plan)
         case "retry":
-            if args:
-                raise ValueError(tr("用法：/retry（不带参数）"))
+            cmd.no_args()
             cli_turn(s, "", retry=True)
         case "explore":
             cli_turn(s, " ".join(args), explore=True)
-        case "resume" if not args:
+        case "resume" if picker:
             picked = pick_session(s)
             if picked:
                 emit(views.cmd_resume(s, picked))
-        case "tree" | "go" if not args:
-            if sys.stdin.isatty() and sys.stdout.isatty() and not os.environ.get("KAIPI_PLAIN"):
-                from kaipi.tui import pick_node
-
-                ref = pick_node(s)
-                if ref:
-                    emit(views.cmd_go(s, ref))
-            else:
-                emit(views.cmd_tree(s))
-                if name == "go" and s.log.state.nodes:
-                    ref = typer.prompt(tr("目标节点（回车取消）"), default="", show_default=False)
-                    if ref:
-                        emit(views.cmd_go(s, ref))
-        case "rewind" if len(args) <= 1:
-            if args:
-                ref = args[0]
-            elif not s.log.state.nodes:
-                typer.echo(tr("还没有可回退的节点"))
-                return True
-            elif sys.stdin.isatty() and sys.stdout.isatty() and not os.environ.get("KAIPI_PLAIN"):
-                from kaipi.tui import pick_rewind
-
-                ref = pick_rewind(s) or ""
-            else:
-                emit(views.cmd_tree(s))
-                ref = typer.prompt(tr("目标节点（回车取消）"), default="", show_default=False)
+        case "tree" | "go" if picker:
+            ref = _pick_node(s, name, emit)
+            if ref:
+                emit(views.cmd_go(s, ref))
+        case "rewind" if picker:
+            ref = args[0] if args else _pick_node(s, name, emit)
             if not ref:
                 return True
             typer.echo(views.rewind_preview(s, ref))
@@ -468,7 +464,7 @@ def slash(s: core.Session, argv: list[str], *, emit: Callable[[list[str]], None]
             if mode != "cancel":
                 emit(views.cmd_rewind(s, ref, mode))
         case _:
-            out = views.verb(s, argv)
+            out = views.verb(s, cmd)
             emit(
                 out
                 if out is not None

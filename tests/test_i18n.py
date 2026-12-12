@@ -50,9 +50,9 @@ def test_catalog_is_complete_and_parameters_match() -> None:
                 and isinstance(node.args[0], ast.Constant)
             ):
                 assert node.args[0].value in catalog, (path.name, node.lineno, node.args[0].value)
-    for _, args, description in views.COMMANDS:
-        assert not args or args in catalog
-        assert description in catalog
+    for cmd in views.TUI_COMMANDS.values():
+        assert not cmd.args or cmd.args in catalog
+        assert cmd.description in catalog
     for phase in tui.PHASES:
         assert phase in catalog
 

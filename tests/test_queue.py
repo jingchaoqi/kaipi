@@ -4,12 +4,13 @@ import asyncio
 import threading
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from prompt_toolkit.application import Application, run_in_terminal
 from prompt_toolkit.formatted_text import fragment_list_to_text, to_formatted_text
 
-from kaipi import attachments, context, core, graph, ledger, tui
+from kaipi import attachments, command_ui, context, core, graph, ledger, tui
 from kaipi.i18n import tr
 from kaipi.model import Message
 from kaipi.providers import Reply
@@ -422,3 +423,58 @@ def test_failure_pauses_then_resumes_without_failed_context(
     assert resumed_inputs == ["root", "T" if action == "retry" else "A"]
     restored = core.Session(session.cwd, resume=session.log.path.stem)
     assert restored.leaf == session.leaf and len(restored.log.state.nodes) == len(nodes)
+
+
+def test_paused_queue_blocks_navigation_but_allows_reading_trunk(
+    session: core.Session, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    session.leaf = Builder(session.log).node(session.leaf, "second")
+    blocked = [
+        "/tree",
+        "/go N1",
+        "/ go N1",
+        "/\tgo N1",
+        "/graft N1",
+        "/archive N1",
+        "/restore N1",
+        "/rewind N1 both",
+        "/resume old",
+        "/trunk pin N1",
+    ]
+    inputs = iter([*blocked, "/trunk", "/help", "/quit"])
+    pending = [tui.QueuedInput("next", {})]
+    terminal = SimpleNamespace(
+        paused=True, pending=pending, prompt=inputs.__next__, replay=lambda: None
+    )
+    monkeypatch.setattr(tui, "Terminal", lambda _: terminal)
+    pages: dict[str, list[str]] = {}
+    monkeypatch.setattr(command_ui, "view", pages.__setitem__)
+    tui.loop(session)
+    assert session.name(session.leaf) == "N2"
+    assert list(pages) == ["/trunk", "/help"]
+    assert any("/continue" in row for row in pages["/help"])
+    assert capsys.readouterr().out.count("请先处理待发送队列") == len(blocked)
+    assert terminal.paused and [item.text for item in pending] == ["next"]
+
+
+def test_queued_explore_preserves_indentation_and_attachments(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "notes.txt"
+    source.write_text("snapshot")
+    item = attachments.Attachment.read(source)
+    body = "检查 [file1]\n    a  +  b"
+    line = attachments.Input("/  explore   " + body, [item])
+    pending = [tui.QueuedInput(line, {"[file1]": item})]
+    submitted: list[str] = []
+
+    def turn(text: str, *, explore: bool) -> str:
+        assert explore and isinstance(text, attachments.Input)
+        assert text.blocks() == line.blocks()
+        submitted.append(text)
+        return "/exit"
+
+    t = SimpleNamespace(paused=False, pending=pending, echo=lambda _: None, turn=turn)
+    monkeypatch.setattr(tui, "Terminal", lambda _: t)
+    tui.loop(core.Session(tmp_path))
+    assert submitted == [body]

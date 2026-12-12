@@ -303,5 +303,5 @@ def test_resume_slash_routes_to_keyboard_menu(
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
         pipe.send_text("\x1b[A\r")
-        assert cli.slash(session, ["resume"])
+        assert cli.slash(session, views.parse_slash("/resume"))
     assert session.log.path == new

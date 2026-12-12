@@ -155,7 +155,7 @@ def test_help_descriptions_still_align(lang: str, tmp_path: Path) -> None:
     settings.save({"language": lang})
     rows = views.cmd_help(core.Session(tmp_path))
     starts = [
-        cell_at(row, tr(command[2]))
-        for row, command in zip(rows[: len(views.COMMANDS)], views.COMMANDS, strict=True)
+        cell_at(row, tr(command.description))
+        for row, command in zip(rows[: len(views.COMMANDS)], views.COMMANDS.values(), strict=True)
     ]
     assert len(set(starts)) == 1

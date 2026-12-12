@@ -189,7 +189,7 @@ def test_retry_hints_and_plain_command(tmp_path: Path, capsys: pytest.CaptureFix
     s._provider = FakeProvider([text("answer"), text("new answer")])
     cli.cli_turn(s, "question")
     assert "/retry" not in capsys.readouterr().out
-    assert cli.slash(s, ["retry"])
+    assert cli.slash(s, views.parse_slash("/retry"))
     assert context.final_answer(s.log.state.nodes[s.leaf or ""]) == "new answer"
     capsys.readouterr()
     cli.after_failure(s, agent.Failed("offline"))
@@ -197,7 +197,7 @@ def test_retry_hints_and_plain_command(tmp_path: Path, capsys: pytest.CaptureFix
     cli.after_interrupt(s, agent.Interrupted(s.leaf or "", s.log.state.nodes[s.leaf or ""].usage))
     assert "/retry" in capsys.readouterr().out
     with pytest.raises(ValueError, match="不带参数"):
-        cli.slash(s, ["retry", "N1"])
+        cli.slash(s, views.parse_slash("/retry N1"))
     assert any("/retry" in row for row in views.cmd_help(s))
     shown: list[str] = []
     history.replay(s, lambda _, t: shown.append(t), lambda _, t: shown.append(t))

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 from pathlib import Path
 
 import httpx
@@ -10,7 +11,7 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 from typer.testing import CliRunner
 
-from kaipi import catalog, cli, configuration, core, ledger, providers
+from kaipi import catalog, cli, configuration, core, ledger, providers, views
 
 CATALOG = """
 [models."deepseek-flash"]
@@ -202,7 +203,7 @@ def test_slash_refresh_reloads_current_session(
     before = session.pricing.price("deepseek-anthropic/deepseek-flash").input
     answers = iter([5, 1, ""])
     monkeypatch.setattr(configuration, "prompt", lambda *a, **k: next(answers))
-    assert cli.slash(session, ["provider"])
+    assert cli.slash(session, views.parse_slash("/provider"))
     assert before != session.pricing.price("deepseek-anthropic/deepseek-flash").input
     assert session.pricing.price("deepseek-anthropic/deepseek-new").input == 0.5
 
@@ -239,9 +240,7 @@ def test_provider_number_and_highlight_stay_in_sync(monkeypatch: pytest.MonkeyPa
     monkeypatch.setenv("TERM", "xterm-256color")
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     seen: list[tuple[str, str]] = []
-    import threading
-    import time
-
+    rendered = threading.Event()
     steps = ["\x1b[B", "\x1b[B", "\x7f", "5", "\r"]
     with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
 
@@ -260,15 +259,16 @@ def test_provider_number_and_highlight_stay_in_sync(monkeypatch: pytest.MonkeyPa
                 )
                 if not seen or seen[-1][0] != result.default_buffer.text:
                     seen.append((result.default_buffer.text, display))
+                    rendered.set()
 
             result.app.after_render += frame
             return result
 
         def send() -> None:
-            time.sleep(0.1)
             for key in steps:
+                rendered.wait(timeout=2)
+                rendered.clear()
                 pipe.send_text(key)
-                time.sleep(0.06)
 
         monkeypatch.setattr(configuration, "PromptSession", session)
         worker = threading.Thread(target=send, daemon=True)

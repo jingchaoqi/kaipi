@@ -99,7 +99,7 @@ def test_config_command_slash_help_and_completion(
     assert result.exit_code == 0 and calls == [True]
     assert not (tmp_path / ".kaipi").exists()
     session = core.Session(tmp_path)
-    assert cli.slash(session, ["config"])
+    assert cli.slash(session, views.parse_slash("/config"))
     assert calls == [True, True]
     completions = tui.SlashCompleter(session).get_completions(Document("/conf"), CompleteEvent())
     assert [item.text for item in completions] == ["/config"]

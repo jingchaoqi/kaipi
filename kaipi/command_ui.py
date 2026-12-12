@@ -18,9 +18,6 @@ from prompt_toolkit.widgets import Label, TextArea
 from kaipi import cli, core, views
 from kaipi.i18n import tr
 
-QUERIES = {"help", "status", "version", "ledger", "raw"}
-MENUS = {"provider", "model", "config", "statusline", "tree", "go", "resume", "rewind"}
-
 
 @contextmanager
 def temporary_screen() -> Iterator[None]:
@@ -76,29 +73,24 @@ def wait_for_back() -> None:
     prompt.prompt(tr("Esc 或回车返回"))
 
 
-def run(s: core.Session, argv: list[str]) -> bool:
-    if not argv:
-        return True
-    name, *args = argv
-    if name in {"new", "quit", "exit", "inspect-context"}:
-        return cli.slash(s, argv)
+def run(s: core.Session, cmd: views.Slash) -> bool:
+    name, spec = cmd.name, cmd.spec
+    if spec.screen == "main":
+        return cli.slash(s, cmd)
     messages: list[str] = []
     try:
-        if name in {"tree", "go", "rewind"} and not args and not s.log.state.nodes:
+        pick_node = spec.screen == "picker" and spec.target != "session"
+        if pick_node and not cmd.args and not s.log.state.nodes:
             view("/" + name, [tr("还没有可选择的节点")])
-        elif name in QUERIES or (name == "trunk" and not args):
-            view("/" + name, views.verb(s, argv) or [])
-        elif (
-            name in {"provider", "model", "config", "statusline", "update"}
-            or (name in {"tree", "go", "resume"} and not args)
-            or (name == "rewind" and len(args) <= 1)
-        ):
+        elif spec.screen == "query":
+            view("/" + name, views.verb(s, cmd, tui=True) or [])
+        elif spec.screen in ("menu", "picker"):
             with temporary_screen():
-                cli.slash(s, argv, emit=messages.extend)
+                cli.slash(s, cmd, emit=messages.extend)
                 if name == "update":
                     wait_for_back()
         else:
-            cli.slash(s, argv, emit=messages.extend)
+            cli.slash(s, cmd, emit=messages.extend)
     except (EOFError, KeyboardInterrupt, typer.Abort):
         # Cancellation belongs to this command, not to the enclosing conversation.
         return True

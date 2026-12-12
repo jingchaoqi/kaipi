@@ -333,6 +333,10 @@ the queue first, while `/new` explicitly discards it. The queue creates no nodes
 dispatch, is never persisted, and is not part of core or other clients. Unsent drafts
 survive automatic dispatch between turns.
 
+The CLI and TUI parse submitted slash commands the same way. Whitespace after
+`/` is ignored, so `/ go N1` and `/go N1` have the same queue checks and effect.
+Argument completion and permission to run with pending messages are independent.
+
 Slash completion appears above the input, with up to ten visible rows and scrolling.
 Starting `kaipi` (including `-c`/`-r`) clears the terminal display and
 scrollback before onboarding or session output. Non-interactive subcommands and piped

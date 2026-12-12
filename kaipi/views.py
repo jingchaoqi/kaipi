@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
-from typing import cast, get_args
+from typing import Literal, NamedTuple, cast, get_args
 
 from prompt_toolkit.formatted_text import ANSI, fragment_list_width, to_formatted_text
 
@@ -115,37 +115,107 @@ def status(s: Session, width: int = 120) -> str:
     return bar("", short_)
 
 
-COMMANDS: list[tuple[str, str, str]] = [
-    ("tree", "", "会话树导航：方向键选择节点，回车从此继续"),
-    ("raw", "", "原样打印下一轮要发给模型的全部内容，含嫁接块；不发送、不花钱"),
-    ("inspect-context", "", "导出下一轮上下文为 Markdown，在 workspace 根目录查看"),
-    ("explore", "<你的问题>", "从当前位置岔出去问一句，主干钉在原地不动"),
-    ("go", "[节点id]", "跳转到节点；不带参数打开会话树导航"),
-    (
-        "graft",
+class Command(NamedTuple):
+    args: str
+    description: str
+    screen: Literal["inline", "main", "query", "menu", "picker"] = "inline"
+    target: Literal["node", "session"] | None = None
+    requires_empty_queue: bool = False
+
+    def usage(self, name: str) -> str:
+        return f"/{name} {tr(self.args)}".strip()
+
+
+# Insertion order breaks ties when Enter accepts a prefix.
+COMMANDS = {
+    "tree": Command(
+        "", "会话树导航：方向键选择节点，回车从此继续", "picker", requires_empty_queue=True
+    ),
+    "raw": Command("", "原样打印下一轮要发给模型的全部内容，含嫁接块；不发送、不花钱", "query"),
+    "inspect-context": Command("", "导出下一轮上下文为 Markdown，在 workspace 根目录查看", "main"),
+    "explore": Command("<你的问题>", "从当前位置岔出去问一句，主干钉在原地不动"),
+    "go": Command(
+        "[节点id]",
+        "跳转到节点；不带参数打开会话树导航",
+        "picker",
+        target="node",
+        requires_empty_queue=True,
+    ),
+    "graft": Command(
         "<节点id> [--depth leaf|leaf+summary|branch] [--with-tool <id>...]",
         "把那个节点嫁接进下一句输入，只搬结论",
+        target="node",
+        requires_empty_queue=True,
     ),
-    ("archive", "<节点id>", "把节点连同整棵子树收起来，退出上下文"),
-    ("restore", "<节点id>", "撤销归档"),
-    ("trunk", "[pin <节点id>]", "显示主干，或把主干钉到某个节点"),
-    ("rewind", "[节点id] [both|code|conversation]", "回退：上下键选节点，再选回退方式"),
-    ("status", "", "当前状态：模型、会话、上下文、用量与费用"),
-    ("version", "", "显示当前 kaipi 版本"),
-    ("update", "", "检查并安装新版，完成后接回当前会话"),
-    ("ledger", "", "总账：花费、各项 token、探索/嫁接/打断各省了多少"),
-    ("provider", "", "配置 API 提供商：地址、key、模型 id"),
-    ("model", "", "换一个模型，下一句开始生效"),
-    ("config", "", "设置：上下选择、左右修改，立即生效，Esc 返回"),
-    ("statusline", "", "定制底部状态行：上下选择、左右切换选项，Esc 保存返回"),
-    ("new", "", "结束当前对话、清空显示，进入新对话；旧对话保留"),
-    ("resume", "[对话id]", "接上旧对话；不带参数用上下键选择，回车进入"),
-    ("rename", "<名字>", "给当前对话起个名字"),
-    ("retry", "", "重新运行最新一轮，保留原始输入，不带入旧回复"),
-    ("help", "", "显示这份清单"),
-    ("quit", "", "结束（/exit 也一样）"),
-]
-NODE_ARG = {"go", "graft", "archive", "restore", "rewind"}  # first argument is a node id
+    "archive": Command(
+        "<节点id>", "把节点连同整棵子树收起来，退出上下文", target="node", requires_empty_queue=True
+    ),
+    "restore": Command("<节点id>", "撤销归档", target="node", requires_empty_queue=True),
+    "trunk": Command("[pin <节点id>]", "显示主干，或把主干钉到某个节点", "query"),
+    "rewind": Command(
+        "[节点id] [both|code|conversation]",
+        "回退：上下键选节点，再选回退方式",
+        "picker",
+        target="node",
+        requires_empty_queue=True,
+    ),
+    "status": Command("", "当前状态：模型、会话、上下文、用量与费用", "query"),
+    "version": Command("", "显示当前 kaipi 版本", "query"),
+    "update": Command("", "检查并安装新版，完成后接回当前会话", "menu"),
+    "ledger": Command("", "总账：花费、各项 token、探索/嫁接/打断各省了多少", "query"),
+    "provider": Command("", "配置 API 提供商：地址、key、模型 id", "menu"),
+    "model": Command("", "换一个模型，下一句开始生效", "menu"),
+    "config": Command("", "设置：上下选择、左右修改，立即生效，Esc 返回", "menu"),
+    "statusline": Command("", "定制底部状态行：上下选择、左右切换选项，Esc 保存返回", "menu"),
+    "new": Command("", "结束当前对话、清空显示，进入新对话；旧对话保留", "main"),
+    "resume": Command(
+        "[对话id]",
+        "接上旧对话；不带参数用上下键选择，回车进入",
+        "picker",
+        target="session",
+        requires_empty_queue=True,
+    ),
+    "rename": Command("<名字>", "给当前对话起个名字"),
+    "retry": Command("", "重新运行最新一轮，保留原始输入，不带入旧回复"),
+    "help": Command("", "显示这份清单", "query"),
+    "quit": Command("", "结束（/exit 也一样）", "main"),
+}
+_UNKNOWN = Command("", "")
+TUI_COMMANDS = {
+    **COMMANDS,
+    "continue": Command("", "跳过未完成轮次，执行排队消息（仅终端）"),
+}
+
+
+class Slash(NamedTuple):
+    name: str
+    args: list[str]
+    spec: Command
+    body: str  # /explore preserves whitespace, including code indentation.
+
+    def no_args(self, error: type[Exception] = ValueError) -> None:
+        if self.args:
+            raise error(tr("用法：/{name}（不带参数）", name=self.name))
+
+
+def slash_parts(line: str) -> tuple[str, str]:
+    name, *tail = line[1:].split(maxsplit=1) or [""]
+    return name, tail[0] if tail else ""
+
+
+def parse_slash(line: str) -> Slash:
+    """Resolve one submitted command for both queue checks and dispatch."""
+    name, body = slash_parts(line)
+    if name == "exit":
+        name = "quit"
+    args = body.split()
+    spec = TUI_COMMANDS.get(name, _UNKNOWN)
+    if name == "trunk" and args:
+        spec = spec._replace(screen="inline", requires_empty_queue=True)
+    elif spec.screen == "picker" and len(args) > (1 if name == "rewind" else 0):
+        spec = spec._replace(screen="inline")
+    return Slash(name, args, spec, body)
+
 
 HELP = "🌱 欢迎使用 kaipi，输入 /help 查看所有指令及用法。"
 
@@ -613,10 +683,10 @@ def cmd_rename(s: Session, name: str) -> list[str]:
     return [tr("{GREEN}这个对话现在叫「{name}」{RESET}", GREEN=GREEN, name=name, RESET=RESET)]
 
 
-def cmd_help(s: Session, *, commands: list[tuple[str, str, str]] | None = None) -> list[str]:
+def cmd_help(s: Session, *, tui: bool = False) -> list[str]:
     rows = [
-        (f"{BOLD}{f'/{name} {tr(args)}'.strip()}{RESET}", f"{DIM}{tr(what)}{RESET}")
-        for name, args, what in (COMMANDS if commands is None else commands)
+        (f"{BOLD}{cmd.usage(name)}{RESET}", f"{DIM}{tr(cmd.description)}{RESET}")
+        for name, cmd in (TUI_COMMANDS if tui else COMMANDS).items()
     ]
     out = [f"  {row}" for row in columns(rows)]
     return [
@@ -626,15 +696,15 @@ def cmd_help(s: Session, *, commands: list[tuple[str, str, str]] | None = None) 
 
 
 def _node_usage(name: str) -> ValueError:
-    usage = tr(next(a for n, a, _ in COMMANDS if n == name))
+    usage = tr(COMMANDS[name].args)
     usage = usage.replace(tr("[节点id]"), tr("<节点id>"), 1)
     return ValueError(tr("用法：/{name} {usage}", name=name, usage=usage))
 
 
-def verb(s: Session, argv: list[str]) -> list[str] | None:
+def verb(s: Session, cmd: Slash, *, tui: bool = False) -> list[str] | None:
     """Return the output of a non-interactive slash command, or None if unhandled."""
-    name, args = argv[0], argv[1:]
-    if name in NODE_ARG and not args:
+    name, args = cmd.name, cmd.args
+    if not args and cmd.spec.target == "node":
         raise _node_usage(name)
     match name:
         case "tree":
@@ -642,8 +712,7 @@ def verb(s: Session, argv: list[str]) -> list[str] | None:
         case "raw":
             return cmd_raw(s)
         case "inspect-context":
-            if args:
-                raise ValueError(tr("用法：/inspect-context（不带参数）"))
+            cmd.no_args()
             try:
                 path = s.export_context(PLACEHOLDER)
             except OSError as e:
@@ -687,11 +756,10 @@ def verb(s: Session, argv: list[str]) -> list[str] | None:
         case "version":
             return [f"kaipi {update.current()}"]
         case "new":
-            if args:
-                raise ValueError(tr("用法：/new（不带参数）"))
+            cmd.no_args()
             return cmd_new(s)
         case "help":
-            return cmd_help(s)
+            return cmd_help(s, tui=tui)
         case "resume" if args:
             return cmd_resume(s, args[0])
         case "rename":

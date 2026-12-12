@@ -281,7 +281,7 @@ def test_tree_and_go_share_navigator(
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
         pipe.send_text("\x1b[D\r")
-        assert cli.slash(s, [command])
+        assert cli.slash(s, views.parse_slash(f"/{command}"))
     assert s.name(s.leaf) == "N1"
     assert s.name(graph.trunk(s.log.state)) == "N2", "jumping preserves the trunk"
 
@@ -345,7 +345,7 @@ def test_rewind_without_id_selects_then_rewinds(
     monkeypatch.setattr(configuration, "prompt", lambda *args, **kwargs: "conversation")
     with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
         pipe.send_text("\x1b[A\r")
-        assert cli.slash(s, ["rewind"])
+        assert cli.slash(s, views.parse_slash("/rewind"))
     assert s.name(s.leaf) == "N1"
 
 
@@ -549,8 +549,9 @@ def test_the_tty_surface_keeps_input_and_status_at_the_bottom(repo: Path) -> Non
 def test_help_lists_every_command(repo: Path) -> None:
     out = CliRunner().invoke(cli.app, ["-c"], input="/help\n/quit\n")
     assert out.exit_code == 0
-    for name, _args, what in views.COMMANDS:
-        assert f"/{name}" in out.output and i18n.tr(what) in out.output
+    assert "/continue" not in out.output
+    for name, cmd in views.COMMANDS.items():
+        assert f"/{name}" in out.output and i18n.tr(cmd.description) in out.output
 
 
 def test_status_reports_cursor_context_and_selected_model_without_mutating_or_calling_api(
@@ -573,7 +574,7 @@ def test_status_reports_cursor_context_and_selected_model_without_mutating_or_ca
         pytest.fail("status must not construct a model client")
 
     monkeypatch.setattr(core.Session, "_build", no_api)
-    lines = views.verb(s, ["status"]) or []
+    lines = views.verb(s, views.parse_slash("/status")) or []
     fields = dict(re.findall(r"^  (\S+) {2,}(.+)$", "\n".join(lines), re.MULTILINE))
     assert fields["模型"] == "deepseek-anthropic/custom"
     assert fields["提供商"] == "deepseek-anthropic"
@@ -636,13 +637,11 @@ def test_slash_completion_offers_commands_then_node_ids(repo: Path) -> None:
 
     assert offers("hello") == []
     all_names = [d.split()[0] for d, _ in offers("/")]
-    assert all_names == ["/help"] + [f"/{n}" for n, _, _ in views.COMMANDS if n != "help"] + [
-        "/continue"
-    ]
+    assert all_names == ["/help"] + [f"/{n}" for n in views.COMMANDS if n != "help"] + ["/continue"]
     assert offers("/canvas") == offers("/cli") == []
     assert offers("//") == [] and offers("/ ") == []
     names = [d.split()[0] for d, _ in offers("/r")]
-    assert names == [f"/{n}" for n, _, _ in views.COMMANDS if n.startswith("r")]
+    assert names == ["/raw", "/restore", "/rewind", "/resume", "/rename", "/retry"]
     assert offers("/gr")[0][0].startswith("/graft <节点id>")
     ids = offers("/go ")
     assert ids and ids[0][0] == s.name(s.leaf) == "N1" and "first question" in ids[0][1]
@@ -756,7 +755,7 @@ def test_enter_accepts_node_candidate_and_goes_to_selected_node(
 
         command = asyncio.run(submit())
         assert command == expected
-        assert cli.slash(session, command[1:].split())
+        assert cli.slash(session, views.parse_slash(command))
         assert session.name(session.leaf) == expected.split()[1]
 
 

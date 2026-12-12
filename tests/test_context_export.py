@@ -34,7 +34,7 @@ def test_export_uses_actual_context_and_excludes_sibling_branch(
         raise AssertionError("Export must not call a model")
 
     monkeypatch.setattr(session, "_build", forbidden)
-    result = views.verb(session, ["inspect-context"])
+    result = views.verb(session, views.parse_slash("/inspect-context"))
     assert result and "打开此文件查看" in result[0]
     path = Path(result[0].splitlines()[-1])
     assert path.parent == tmp_path and path.is_absolute()
@@ -133,4 +133,4 @@ def test_empty_session_safe_names_and_same_second_exports(
         == context.build(session.log.state, None, [], views.PLACEHOLDER).messages
     )
     with pytest.raises(ValueError):
-        views.verb(session, ["inspect-context", "unexpected"])
+        views.verb(session, views.parse_slash("/inspect-context unexpected"))

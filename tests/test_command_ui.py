@@ -51,14 +51,16 @@ def primary_screen(stream: io.StringIO) -> str:
     return before + after
 
 
-@pytest.mark.parametrize("command", sorted(command_ui.MENUS))
+@pytest.mark.parametrize(
+    "command", ["config", "go", "model", "provider", "resume", "rewind", "statusline", "tree"]
+)
 def test_cancel_menu_leaves_no_conversation_output(
     session: core.Session, command: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with terminal(monkeypatch) as (pipe, stream):
         before = session.log.path.read_bytes(), providers.auth_file().read_bytes(), session.leaf
         pipe.send_text("\x1b")
-        assert command_ui.run(session, [command])
+        assert command_ui.run(session, views.parse_slash(f"/{command}"))
         assert "previous conversation" in primary_screen(stream)
         assert "已取消" not in primary_screen(stream)
         assert "Esc" not in primary_screen(stream)
@@ -70,16 +72,16 @@ def test_cancel_menu_leaves_no_conversation_output(
         )
 
 
-@pytest.mark.parametrize("command", [*sorted(command_ui.QUERIES), "trunk"])
+@pytest.mark.parametrize("command", ["help", "ledger", "raw", "status", "version", "trunk"])
 def test_query_scrolls_and_closes_without_residue(
     session: core.Session,
     monkeypatch: pytest.MonkeyPatch,
     command: str,
 ) -> None:
     with terminal(monkeypatch) as (pipe, stream):
-        monkeypatch.setattr(views, "verb", lambda *_: [f"query row {n}" for n in range(100)])
+        monkeypatch.setattr(views, "verb", lambda *_, **__: [f"query row {n}" for n in range(100)])
         pipe.send_text("\x1b[6~\x1b[6~\x1b")
-        assert command_ui.run(session, [command])
+        assert command_ui.run(session, views.parse_slash(f"/{command}"))
         assert "query row" in stream.getvalue()
         assert "query row" not in primary_screen(stream)
         assert "previous conversation" in primary_screen(stream)
@@ -90,7 +92,7 @@ def test_model_success_keeps_only_result(
 ) -> None:
     with terminal(monkeypatch) as (pipe, stream):
         pipe.send_text("\r")
-        assert command_ui.run(session, ["model"])
+        assert command_ui.run(session, views.parse_slash("/model"))
         restored = primary_screen(stream)
         assert "已启用" in restored and "deepseek-flash" in restored
         assert "选择模型" not in restored and "Esc" not in restored
@@ -108,7 +110,7 @@ def test_provider_refresh_keeps_only_result(
         )
         index = list(providers.BUILTIN).index("deepseek") + 1
         pipe.send_text(f"{index}\r\r\r")
-        assert command_ui.run(session, ["provider"])
+        assert command_ui.run(session, views.parse_slash("/provider"))
         assert "new-model" in providers.auth()["providers"]["deepseek"]["models"]
         restored = primary_screen(stream)
         assert "已刷新" in restored
@@ -122,7 +124,7 @@ def test_rewind_cancel_after_preview_restores_screen_and_state(
     with terminal(monkeypatch) as (pipe, stream):
         before = session.log.path.read_bytes(), session.leaf
         pipe.send_text("\x1b")
-        assert command_ui.run(session, ["rewind", "N1"])
+        assert command_ui.run(session, views.parse_slash("/rewind N1"))
         assert "rewind" not in primary_screen(stream)
         assert before == (session.log.path.read_bytes(), session.leaf)
 
@@ -132,7 +134,7 @@ def test_settings_save_without_leaking_menu(
 ) -> None:
     with terminal(monkeypatch) as (pipe, stream):
         pipe.send_text("\x1b[D\x1b")
-        assert command_ui.run(session, ["config"])
+        assert command_ui.run(session, views.parse_slash("/config"))
         assert not settings.auto_check_updates()
         assert "kaipi 设置" not in primary_screen(stream)
 
@@ -149,7 +151,7 @@ def test_command_failure_restores_screen(
 
         monkeypatch.setattr(cli, "slash", fail)
         with pytest.raises(ValueError, match="operation failed"):
-            command_ui.run(session, ["provider"])
+            command_ui.run(session, views.parse_slash("/provider"))
         assert "temporary progress" not in primary_screen(stream)
 
 
@@ -159,7 +161,7 @@ def test_export_path_remains_on_primary_screen(
 ) -> None:
     with terminal(monkeypatch) as (pipe, stream):
         monkeypatch.setattr(views, "verb", lambda *_: ["exported /workspace/context.md"])
-        assert command_ui.run(session, ["inspect-context"])
+        assert command_ui.run(session, views.parse_slash("/inspect-context"))
         assert ENTER not in stream.getvalue()
         assert "/workspace/context.md" in stream.getvalue()
 

@@ -78,7 +78,6 @@ PHASES = (
 )
 PHASE_WIDTH = 8  # Chinese uses four full-width characters; English is measured at render time.
 QUEUE_LIMIT = 3
-QUEUE_COMMAND = ("continue", "", "跳过未完成轮次，执行排队消息（仅终端）")
 QUEUE_FULL = "最多可排队 3 条消息，当前输入已保留 · ↑ 撤回最新排队消息"
 
 
@@ -307,6 +306,10 @@ def pick_session(s: core.Session) -> str | None:
         return None
 
 
+def _is_question(text: str) -> bool:
+    return not text.startswith("/") or views.slash_parts(text)[0] == "explore"
+
+
 class SlashCompleter(Completer):
     """`/` and a prefix: the commands, each with its arguments as the meta column. A
     node-taking command followed by a space: the live nodes, newest first, each with the
@@ -321,23 +324,24 @@ class SlashCompleter(Completer):
         text = document.text_before_cursor
         if not text.startswith("/") or (len(text) > 1 and not text[1].isalpha()):
             return
-        head, _, rest = text[1:].partition(" ")
-        if not _:  # still typing the command itself
-            commands = (
-                sorted([*views.COMMANDS, QUEUE_COMMAND], key=lambda command: command[0] != "help")
-                if text == "/"
-                else [*views.COMMANDS, QUEUE_COMMAND]
-            )
-            for name, args, what in commands:
+        commands = views.TUI_COMMANDS
+        head, space, rest = text[1:].partition(" ")
+        if not space:  # still typing the command itself
+            names = sorted(commands, key=lambda n: n != "help") if not head else commands
+            for name in names:
                 if name.startswith(head):
+                    spec = commands[name]
                     yield Completion(
-                        f"/{name} " if args else f"/{name}",
+                        f"/{name} " if spec.args else f"/{name}",
                         start_position=-len(text),
-                        display=f"/{name} {tr(args)}".strip(),
-                        display_meta=tr(what),
+                        display=spec.usage(name),
+                        display_meta=tr(spec.description),
                     )
             return
-        if head == "resume" and " " not in rest.strip():
+        if head not in commands or " " in rest.strip():
+            return
+        target = commands[head].target
+        if target == "session":
             for p, line in views.session_rows(self.s.cwd, self.s.log.path.name):
                 sid = views.short(p.stem)
                 if sid.startswith(rest) or p.stem.startswith(rest):
@@ -345,7 +349,7 @@ class SlashCompleter(Completer):
                         sid, start_position=-len(rest), display=sid, display_meta=line[8:]
                     )
             return
-        if head in views.NODE_ARG and " " not in rest.strip():
+        if target == "node":
             state = self.s.log.state
             for n in sorted(state.nodes.values(), key=lambda n: n.seq, reverse=True):
                 if n.status not in ("live", "archived"):
@@ -503,7 +507,7 @@ class Terminal:
                 if not self.running:
                     buffer.validate_and_handle()
                 return
-            question = not text.startswith("/") or text.split()[0] == "/explore"
+            question = _is_question(text)
             if self.running and not question:
                 self.notice = tr("请等待当前轮次结束后再执行命令；Esc 可停止")
                 return
@@ -523,11 +527,7 @@ class Terminal:
                     )
                     self._submit_after_paste = True
                     return
-            if (
-                any(marker in buffer.text for marker in self.attachments)
-                and buffer.text.startswith("/")
-                and not buffer.text.startswith("/explore ")
-            ):
+            if not question and any(marker in text for marker in self.attachments):
                 self.notice = tr("附件请随问题发送；也可使用 /explore 问题")
                 return
             if queueing:
@@ -919,7 +919,7 @@ class Terminal:
         self._tool_section = False
 
     def echo(self, line: str, *, label: str | None = None) -> None:
-        if label is None and line.startswith("/") and line.split()[0] != "/explore":
+        if label is None and not _is_question(line):
             return
         width = max(1, self.columns() - 1)
         rows: list[str] = []
@@ -1109,39 +1109,26 @@ def loop(s: core.Session) -> None:
         try:
             if line.startswith("/"):
                 previous = s.log.path
-                head = line.split()[0]
-                if head == "/update" and (
+                cmd = views.parse_slash(line)
+                name = cmd.name
+                if name == "update" and (
                     t.pending or t.attachments or t._pasting or t._draft.strip()
                 ):
                     print(tr("还有排队消息或附件草稿，请处理完后再输入 /update。"))
                     line = ""
                     continue
-                if head == "/continue":
-                    if len(line.split()) != 1:
-                        raise ValueError(tr("用法：/continue（不带参数）"))
+                if name == "continue":
+                    cmd.no_args()
                     t.paused = False
                     if not t.pending:
                         t._continue_explore = False
                         t.notice = tr("没有待发送消息")
                     line = ""
                     continue
-                if (t.pending or t.paused) and (
-                    head
-                    in {
-                        "/tree",
-                        "/go",
-                        "/graft",
-                        "/archive",
-                        "/restore",
-                        "/rewind",
-                        "/resume",
-                    }
-                    or (head == "/trunk" and len(line.split()) > 1)
-                ):
+                if (t.pending or t.paused) and cmd.spec.requires_empty_queue:
                     raise ValueError(tr("请先处理待发送队列，再切换会话或修改节点"))
-                if head == "/retry":
-                    if len(line.split()) != 1:
-                        raise ValueError(tr("用法：/retry（不带参数）"))
+                if name == "retry":
+                    cmd.no_args()
                     node = s.retry_node()
                     assert node.request is not None
                     t.echo(
@@ -1149,24 +1136,20 @@ def loop(s: core.Session) -> None:
                         label=s.name(node.parent_id) + "> ",
                     )
                     following = t.turn("", retry=True)
-                elif head == "/explore":
-                    question = line[len("/explore") :].strip()
+                elif name == "explore":
+                    question = cmd.body
                     if isinstance(line, attachments.Input):
                         question = attachments.Input(question, line.attachments)
                     following = t.turn(question, explore=True)
-                elif head == "/help":
-                    command_ui.view(
-                        "/help", views.cmd_help(s, commands=[*views.COMMANDS, QUEUE_COMMAND])
-                    )
-                elif not command_ui.run(s, line[1:].split()):
+                elif not command_ui.run(s, cmd):
                     return
-                elif head == "/new":
+                elif name == "new":
                     t = Terminal(s)
                 elif s.log.path != previous:
                     cli.clear_terminal()
                     t = Terminal(s)
                     t.replay()
-                elif head == "/statusline":
+                elif name == "statusline":
                     t._bar_at = 0.0
             else:
                 following = t.turn(line)
