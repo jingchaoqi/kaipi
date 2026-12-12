@@ -61,6 +61,11 @@ def path_below_lca(state: State, node_id: str, leaf_id: str | None) -> list[Node
     return path[[n.id for n in path].index(top) + 1 :] if top is not None else path
 
 
+def path_summary(state: State, node_id: str, leaf_id: str | None) -> str | None:
+    path = path_below_lca(state, node_id, leaf_id)
+    return state.nodes[node_id].path_summaries.get(path[0].id) if path else None
+
+
 def fork_point(state: State, leaf_id: str) -> str | None:
     """Nearest node on leaf's lineage (leaf included) with >= 2 live children."""
     for n in reversed(live_lineage(state, leaf_id)):

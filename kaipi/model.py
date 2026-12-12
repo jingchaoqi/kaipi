@@ -99,7 +99,8 @@ class Node(BaseModel):
     paths: list[str] = Field(default_factory=list)  # files this turn changed on disk
     dropped_thinking: int = 0  # thinking blocks the API dropped (prefix-binding mismatch)
     guard_dirty: bool = False  # an exploration turn that changed the working tree (§6)
-    summary: str | None = None
+    summary: str | None = None  # last generated text, kept for existing clients
+    path_summaries: dict[str, str] = Field(default_factory=dict)
     completed: bool = False
 
 
@@ -195,6 +196,7 @@ class SessionTitleGenerated(_Ev):
 class SummaryGenerated(_Ev):
     type: Literal["summary_generated"] = "summary_generated"
     node_id: str
+    path_start: str | None = None  # first node after the shared ancestor, absent in old logs
     summary: str
     model: str = ""  # the cheap model, priced separately from the node's own model
     usage: Usage = Field(default_factory=Usage)

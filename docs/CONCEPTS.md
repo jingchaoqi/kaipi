@@ -26,6 +26,10 @@ Status: `live` (part of context), `archived` (out of context, reversible; archiv
 subtree is one atomic operation), `aborted` (the user stopped the turn: out of context
 for good, still billed), `tombstone` (permanent; one line remains).
 
+Restore the highest archived ancestor first. Restoring a descendant alone is
+rejected before any change. When replaying older logs with a partial restore,
+descendants stay archived until that ancestor is restored. The log is untouched.
+
 A node that was started and neither completed nor aborted - a crash, a kill -9 - folds to
 `tombstone`: there are no half-frozen payloads.
 
@@ -71,8 +75,10 @@ macros are never executed.
 
 ### 1.1 Interrupting a turn
 
-Esc requests a stop at the next step boundary. A running command is killed
-along with its process group.
+Esc or `Session.stop()` requests a stop at the next step boundary. A running command
+is killed along with its process group. If a model request is in flight, its late
+reply is recorded and billed on the aborted node before any text or tool calls
+from that reply can be delivered.
 
 What the model produced after the user's last input - its text, its tool calls, their
 output - is **discarded from context**: an `aborted` node is never assembled into another
@@ -134,13 +140,17 @@ acyclic by construction. Depth:
 - `leaf`: the source's user input + final answer; tool outputs omitted.
 - `leaf+summary` (default): `leaf` plus a summary of the path from the common ancestor
   to the source, generated lazily by a cheap model - the session's own unless the packaged
-  `summary_model` belongs to the same vendor (see LEDGER.md).
+  `summary_model` belongs to the same vendor (see LEDGER.md). The source and first
+  node after the common ancestor identify the exact path. Only identical paths
+  share summaries. Older summaries without a path remain billed and frozen grafts
+  retain their text. A new graft generates a fresh summary when needed.
 - `branch`: every node after the common ancestor, inlined; tool outputs still omitted.
 
 `--with-tool <tool_use id>` includes specific tool outputs (a failing test log, say).
 That is the only exception to "grafts carry conclusions, not transcripts".
 
 Grafting a node that is already in the current lineage is rejected.
+An incomplete or invalid `/graft` shows usage and leaves pending grafts unchanged.
 
 ## 3. Trunk and explorations
 
@@ -657,7 +667,9 @@ is overwritten (file-level, not hunk-level). The pre-rewind tree is pinned at
 
 The exploration guard uses the same snapshot plus HEAD: dirty means the tree hash or
 the commit HEAD points at changed, so a `git commit` on an exploration is caught too.
-Paths are repo-root relative whatever subdirectory kaipi runs in. A missing snapshot
+Paths are repo-root relative whatever subdirectory kaipi runs in. Replaying the log
+decodes Git's quoted paths for both completed and interrupted turns. Rewind uses
+literal filenames and includes both ends of a rename. A missing snapshot
 object makes `rewind` refuse rather than delete. Non-git directories get no snapshots and
 no code rewind. `rewind` in `both` or `conversation` mode requires a live target; `code`
 mode also accepts archived nodes.

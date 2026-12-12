@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import json
 import re
 from pathlib import Path
@@ -67,6 +68,13 @@ class State(BaseModel):
         return [e for e in self.edges if e.dst_id == dst_id]
 
 
+def _git_path(path: str) -> str:
+    """Git quotes special characters and writes non-ASCII bytes as octal escapes."""
+    if path.startswith('"') and path.endswith('"'):
+        return codecs.escape_decode(path[1:-1].encode())[0].decode(errors="surrogateescape")
+    return path
+
+
 def fold(events: list[Event]) -> State:
     """Pure: the same event list always yields the same State (invariant 6)."""
     s = State()
@@ -86,17 +94,16 @@ def fold(events: list[Event]) -> State:
                     model=ev.model,
                     request=ev.request,
                 )
-            case NodeCompleted():
+            case NodeCompleted() | NodeAborted():
                 n = s.nodes[ev.id]
                 n.payload, n.grafts, n.usage = ev.payload, ev.grafts, ev.usage
-                n.context_tokens, n.dropped_thinking = ev.context_tokens, ev.dropped_thinking
-                n.tree, n.paths, n.guard_dirty = ev.tree, list(ev.paths), ev.guard_dirty
-                n.completed = True
-            case NodeAborted():
-                n = s.nodes[ev.id]
-                n.payload, n.usage, n.status = ev.payload, ev.usage, "aborted"
-                n.grafts = ev.grafts
-                n.tree, n.paths, n.guard_dirty = ev.tree, list(ev.paths), ev.guard_dirty
+                n.tree, n.guard_dirty = ev.tree, ev.guard_dirty
+                n.paths = [_git_path(p) for p in ev.paths]
+                if isinstance(ev, NodeCompleted):
+                    n.context_tokens, n.dropped_thinking = ev.context_tokens, ev.dropped_thinking
+                    n.completed = True
+                else:
+                    n.status = "aborted"
             case EdgeAdded():
                 s.edges.append(ev.edge)
             case NodeArchived():
@@ -120,13 +127,20 @@ def fold(events: list[Event]) -> State:
                     s.name = ev.name
                 s.titles.append((ev.model, ev.usage))
             case SummaryGenerated():
-                s.nodes[ev.node_id].summary = ev.summary
+                node = s.nodes[ev.node_id]
+                node.summary = ev.summary
+                if ev.path_start and ev.summary:
+                    node.path_summaries[ev.path_start] = ev.summary
                 s.summaries.append((ev.model, ev.usage))
     # A node created but neither completed nor aborted (a crash, a kill) is a tombstone:
     # no half-frozen payloads, and nothing to bill because nothing was recorded.
     for n in s.nodes.values():
         if not n.completed and n.status not in ("tombstone", "aborted"):
             n.status = "tombstone"
+        # Older clients allowed restoring descendants under an archived parent.
+        # Creation order is parent-first, so one pass keeps the whole branch recoverable.
+        if n.status == "live" and n.parent_id and s.nodes[n.parent_id].status == "archived":
+            n.status = "archived"
     return s
 
 

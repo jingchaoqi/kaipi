@@ -22,10 +22,11 @@ def ensure_summary(
     *,
     model_spec: str | None = None,
 ) -> str:
-    node = log.state.nodes[node_id]
-    if node.summary:  # truthiness, not `is not None`: an empty summary is worth retrying
-        return node.summary
     path = graph.path_below_lca(log.state, node_id, leaf_id)
+    if not path:
+        raise ValueError(f"{node_id} is already in this lineage; nothing to graft")
+    if cached := log.state.nodes[node_id].path_summaries.get(path[0].id):
+        return cached
     body = "\n\n".join(context.leaf_text(n) for n in path)
     reply = provider.complete(
         PROMPT, [{"role": "user", "content": [{"type": "text", "text": body}]}], []
@@ -38,7 +39,11 @@ def ensure_summary(
     # that answers a summary prompt with a tool call and no prose is how this happens.
     log.append(
         SummaryGenerated(
-            node_id=node_id, summary=text, model=model_spec or provider.model, usage=reply.usage
+            node_id=node_id,
+            path_start=path[0].id,
+            summary=text,
+            model=model_spec or provider.model,
+            usage=reply.usage,
         )
     )
     if not text:

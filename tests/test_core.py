@@ -129,7 +129,7 @@ def test_graft_depths(log: Log, tree: dict[str, str]) -> None:
         tree["a1"],
     )
     assert "FAILED x" in with_tool.text
-    st.nodes[tree["b"]].summary = "SUMMARY"
+    st.nodes[tree["b"]].path_summaries[tree["b"]] = "SUMMARY"
     ls = context.render_graft(st, ReferenceEdge(src_id=tree["b"], dst_id="x"), tree["a1"])
     assert "SUMMARY" in ls.text
     br = context.render_graft(

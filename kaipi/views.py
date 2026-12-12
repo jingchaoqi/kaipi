@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
+from typing import cast, get_args
 
 from prompt_toolkit.formatted_text import ANSI, fragment_list_width, to_formatted_text
 
@@ -297,7 +298,9 @@ def cmd_raw(s: Session) -> list[str]:
         )
     )
     stale = [
-        g.src_id for g in ctx.grafts if g.depth == "leaf+summary" and not st.nodes[g.src_id].summary
+        g.src_id
+        for g in ctx.grafts
+        if g.depth == "leaf+summary" and not graph.path_summary(st, g.src_id, s.leaf)
     ]
     if stale:
         names = "、".join(s.name(i) for i in stale)
@@ -622,14 +625,17 @@ def cmd_help(s: Session, *, commands: list[tuple[str, str, str]] | None = None) 
     ]
 
 
+def _node_usage(name: str) -> ValueError:
+    usage = tr(next(a for n, a, _ in COMMANDS if n == name))
+    usage = usage.replace(tr("[节点id]"), tr("<节点id>"), 1)
+    return ValueError(tr("用法：/{name} {usage}", name=name, usage=usage))
+
+
 def verb(s: Session, argv: list[str]) -> list[str] | None:
     """Return the output of a non-interactive slash command, or None if unhandled."""
     name, args = argv[0], argv[1:]
     if name in NODE_ARG and not args:
-        usage = tr(next(a for n, a, _ in COMMANDS if n == name))
-        # Interactive commands handle their picker before this shared verb.
-        usage = usage.replace(tr("[节点id]"), tr("<节点id>"), 1)
-        raise ValueError(tr("用法：/{name} {usage}", name=name, usage=usage))
+        raise _node_usage(name)
     match name:
         case "tree":
             return cmd_tree(s)
@@ -646,16 +652,28 @@ def verb(s: Session, argv: list[str]) -> list[str] | None:
         case "go":
             return cmd_go(s, args[0])
         case "graft":
-            depth: Depth = "leaf+summary"
+            ref, *options = args
+            if ref.startswith("-"):
+                raise _node_usage(name)
+            depth: Depth | None = None
             tools: list[str] = []
-            if "--depth" in args:
-                i = args.index("--depth")
-                depth = args[i + 1]  # type: ignore[assignment]
-                del args[i : i + 2]
-            if "--with-tool" in args:
-                i = args.index("--with-tool")
-                tools, args = args[i + 1 :], args[:i]
-            return cmd_graft(s, args[0], depth, tools)
+            while options:
+                flag = options.pop(0)
+                if (
+                    flag == "--depth"
+                    and depth is None
+                    and options
+                    and options[0] in get_args(Depth)
+                ):
+                    depth = cast(Depth, options.pop(0))
+                elif flag == "--with-tool" and not tools:
+                    while options and not options[0].startswith("-"):
+                        tools.append(options.pop(0))
+                    if not tools:
+                        raise _node_usage(name)
+                else:
+                    raise _node_usage(name)
+            return cmd_graft(s, ref, depth or "leaf+summary", tools)
         case "archive":
             return cmd_archive(s, args[0])
         case "restore":

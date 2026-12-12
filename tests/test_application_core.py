@@ -13,7 +13,7 @@ from unittest.mock import Mock
 import pytest
 
 from kaipi import agent, context, core, summarize, views
-from kaipi.model import Message, Node, NodeAborted, NodeCreated, ReferenceEdge, Usage
+from kaipi.model import Message, Node, NodeAborted, NodeCreated, NodeRestored, ReferenceEdge, Usage
 from kaipi.providers import Reply
 from kaipi.store import Log
 from tests.conftest import Builder
@@ -81,13 +81,20 @@ def test_core_and_cli_apply_the_same_operations(
     assert results[0] == results[1]
 
 
-def test_core_owns_busy_stop_and_persistence(tmp_path: Path) -> None:
+@pytest.mark.parametrize("reply", ["text", "tool"])
+def test_core_owns_busy_stop_and_persistence(tmp_path: Path, reply: str) -> None:
     entered, release = threading.Event(), threading.Event()
 
     class Blocked(Echo):
         def complete(self, system: str, messages: list[Message], cache_points: list[int]) -> Reply:
             entered.set()
             assert release.wait(5)
+            if reply == "text":
+                return Reply(
+                    content=[{"type": "text", "text": "late answer"}],
+                    stop_reason="end_turn",
+                    usage=Usage(output=5),
+                )
             return Reply(
                 content=[
                     {
@@ -139,7 +146,13 @@ def test_core_owns_busy_stop_and_persistence(tmp_path: Path) -> None:
     assert not (tmp_path / "must-not-run").exists()
     restored = core.Session(tmp_path, resume=s.log.path.stem)
     assert restored.leaf == root and restored.pending == s.pending and s.pending
-    assert any(ev.kind == "aborted" for ev in events)
+    dead = next(reversed(restored.log.state.nodes.values()))
+    assert dead.usage.output == 5 and restored.can_retry
+    assert events[-1].kind == "aborted" and not any(ev.kind == "completed" for ev in events)
+    if reply == "text":
+        assert context.final_answer(dead) == "late answer"
+        assert not any(ev.kind == "text" for ev in events)
+        assert "late answer" not in str(restored.inspect_context("next").messages)
     assert all("\033" not in ev.text for ev in events)
 
 
@@ -429,6 +442,29 @@ def test_stage_and_graft_reject_the_same_invalid_nodes(tmp_path: Path, target: s
         s.stage([valid, ReferenceEdge(src_id=invalid, dst_id="", depth="leaf")])
     assert str(graft_error.value) == str(stage_error.value)
     assert s.pending == [valid] and s.cursor_path.read_bytes() == before
+
+
+def test_restore_requires_the_archived_ancestor_first(tmp_path: Path) -> None:
+    s = core.Session(tmp_path, new=True)
+    b = Builder(s.log)
+    root = b.node(None, "root")
+    parent = b.node(root, "middle")
+    child = b.node(parent, "child")
+    s.go(child)
+    s.set_status(parent, restore=False)
+    before = s.log.path.read_bytes(), s.cursor_path.read_bytes()
+    with pytest.raises(ValueError, match="N2"):
+        s.set_status(child, restore=True)
+    assert (s.log.path.read_bytes(), s.cursor_path.read_bytes()) == before
+    assert s.leaf == root
+
+    # Old clients could restore just the child. Keep that branch recoverable.
+    s.log.append(NodeRestored(ids=[child]))
+    s = core.Session(tmp_path)
+    assert s.log.state.nodes[child].status == "archived"
+    s.set_status(parent, restore=True)
+    s.go(child)
+    assert "middle" in str(s.inspect_context("next").messages)
 
 
 def test_failed_cursor_save_does_not_reactivate_an_archived_leaf(

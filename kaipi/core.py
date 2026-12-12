@@ -364,7 +364,14 @@ class Session:
 
     @idle_operation
     def set_status(self, ref: str, *, restore: bool) -> list[str]:
-        ids = graph.subtree(self.log.state, self.resolve(ref))
+        nid = self.resolve(ref)
+        if restore:
+            for ancestor in graph.lineage(self.log.state, nid)[:-1]:
+                if ancestor.status == "archived":
+                    raise ValueError(
+                        tr("{v0} is not live; restore it first", v0=self.name(ancestor.id))
+                    )
+        ids = graph.subtree(self.log.state, nid)
         event = NodeRestored(ids=ids) if restore else NodeArchived(ids=ids)
         state = fold([*self.log.events, event])
         node = state.nodes.get(self.leaf or "")

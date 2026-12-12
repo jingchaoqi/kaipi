@@ -67,10 +67,13 @@ def snapshot(cwd: Path) -> str | None:
 
 
 def changed(cwd: Path, a: str | None, b: str | None) -> list[str]:
-    """Repo-root-relative paths that differ between two trees."""
+    """Keep Git's quoted path format in the event log. The fold decodes it once."""
     if not a or not b or a == b:
         return []
-    return sorted(p for p in _git(cwd, "diff-tree", "-r", "--name-only", a, b).split("\n") if p)
+    names = _git(
+        cwd, "-c", "core.quotePath=true", "diff-tree", "-r", "--no-renames", "--name-only", a, b
+    )
+    return sorted(p for p in names.split("\n") if p)
 
 
 def keep(cwd: Path, name: str, tree: str) -> None:
@@ -92,7 +95,7 @@ def restore(cwd: Path, tree: str, paths: list[str]) -> None:
         raise ValueError(f"snapshot {tree[:8]} is missing from this repository")
     for p in paths:
         target = top / p
-        entry = _git(cwd, "ls-tree", "--full-tree", tree, "--", p).split()
+        entry = _git(cwd, "--literal-pathspecs", "ls-tree", "--full-tree", tree, "--", p).split()
         if len(entry) >= 2 and entry[1] == "blob":
             blob = _run(cwd, "show", f"{tree}:{p}")
             target.parent.mkdir(parents=True, exist_ok=True)

@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from kaipi import agent, context, core, graph, guard, summarize
-from kaipi.model import Message, ReferenceEdge, Usage
+from kaipi.model import Message, ReferenceEdge, SummaryGenerated, Usage
 from kaipi.providers import Reply
 from kaipi.providers.openai_compat import from_openai, to_openai, usage_from
 from kaipi.store import Log
@@ -503,6 +503,24 @@ def test_summary_is_generated_once(log: Log, tmp_path: Path) -> None:
     assert "one" not in p.requests[2][0][0]["content"][0]["text"]  # LCA excluded from path
 
 
+def test_graft_summaries_are_reused_only_for_the_same_path(log: Log, tree: dict[str, str]) -> None:
+    source = tree["a1"]
+    edge = ReferenceEdge(src_id=source, dst_id="")
+    log.append(SummaryGenerated(node_id=source, summary="unknown path", usage=Usage(output=9)))
+    old = log.path.read_bytes()
+    p = FakeProvider([text("short summary"), text("long summary")])
+    assert summarize.ensure_summary(log, p, source, tree["a"]) == "short summary"
+    assert "go a\n" not in p.requests[0][0][0]["content"][0]["text"]
+    assert "(no summary available)" in context.render_graft(log.state, edge, tree["b"]).text
+    assert summarize.ensure_summary(log, p, source, tree["b"]) == "long summary"
+    assert "go a\n" in p.requests[1][0][0]["content"][0]["text"]
+    log = Log(log.path)
+    assert summarize.ensure_summary(log, p, source, tree["root"]) == "long summary"
+    assert summarize.ensure_summary(log, p, source, tree["a"]) == "short summary"
+    assert "short summary" in context.render_graft(log.state, edge, tree["a"]).text
+    assert log.path.read_bytes().startswith(old) and len(log.state.summaries) == 3
+
+
 def test_openai_conversion_roundtrip() -> None:
     msgs: list[Message] = [
         {"role": "user", "content": [{"type": "text", "text": "hi"}]},
@@ -599,6 +617,27 @@ def test_rewind_restores_only_agent_touched_files(log: Log, tmp_path: Path) -> N
     assert ref("refs/kaipi/undo") == 0  # pre-rewind state pinned for an undo
     assert ref(f"refs/kaipi/s/{n1}") == 0  # every node tree survives git gc (per session)
     assert (tmp_path / ".kaipi" / "index").exists()  # kaipi's private index, not the user's
+
+
+def test_rewind_literal_git_paths_survive_reload(log: Log, tmp_path: Path) -> None:
+    _git_repo(tmp_path)
+    path = tmp_path / "计划 [1].md"
+    path.write_text("before")
+    extra = tmp_path / '新增\n"备注".txt'
+    p = FakeProvider(
+        [
+            text("ready"),
+            call("t1", f"echo after > '{path.name}'; touch '{extra.name}'"),
+            text("done"),
+        ]
+    )
+    target = agent.run_turn(log, p, None, [], "one", exploration=False, cwd=tmp_path)
+    agent.run_turn(log, p, target, [], "two", exploration=False, cwd=tmp_path)
+    assert extra.exists() and path.read_text() != "before"
+    st = Log(log.path).state
+    assert core.rewind_paths(st, target) == sorted([path.name, extra.name])
+    core.rewind_code(st, tmp_path, target)
+    assert path.read_text() == "before" and not extra.exists()
 
 
 def test_guard_notices_a_commit_on_an_exploration(log: Log, tmp_path: Path) -> None:

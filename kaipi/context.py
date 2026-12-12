@@ -118,7 +118,8 @@ def render_graft(state: State, edge: ReferenceEdge, leaf_id: str | None) -> Graf
     else:
         parts.append(leaf_text(src))
         if edge.depth == "leaf+summary":
-            parts.append(f"[path summary]\n{src.summary or '(no summary available)'}")
+            summary = graph.path_summary(state, src.id, leaf_id)
+            parts.append(f"[path summary]\n{summary or '(no summary available)'}")
     for tid, out in tool_outputs(src, edge.include_tool_outputs):
         parts.append(f"<tool_output id={tid}>\n{out}\n</tool_output>")
     parts.append("</kaipi:graft>")

@@ -87,6 +87,37 @@ def test_cli_end_to_end(repo: Path) -> None:
     assert r.invoke(cli.app, ["sessions"]).output.count("轮") == 1
 
 
+@pytest.mark.parametrize(
+    "args",
+    [
+        "N2 --depth",
+        "--depth leaf",
+        "--with-tool t1",
+        "N2 --with-tool",
+        "N2 --depth bad",
+        "N2 --unknown",
+        "N2 --depth leaf --depth branch",
+        "N2 extra",
+    ],
+)
+def test_invalid_graft_leaves_session_usable(repo: Path, args: str) -> None:
+    result = CliRunner().invoke(
+        cli.app, [], input=f"root\nside\n/go N1\n/graft {args}\nnext\n/quit\n"
+    )
+    assert result.exit_code == 0, result.exception
+    assert "/graft" in result.output and "echo:next" in result.output
+    assert not core.Session(repo).log.state.edges
+
+
+def test_graft_accepts_tool_ids_before_depth(repo: Path) -> None:
+    result = CliRunner().invoke(
+        cli.app, [], input="root\nside\n/go N1\n/graft N2 --with-tool t1 t2 --depth branch\n/quit\n"
+    )
+    assert result.exit_code == 0
+    (edge,) = core.Session(repo).pending
+    assert edge.depth == "branch" and edge.include_tool_outputs == ["t1", "t2"]
+
+
 def test_bad_node_ref(repo: Path) -> None:
     r = CliRunner()
     r.invoke(cli.app, ["-c"], input="x\n/quit\n")

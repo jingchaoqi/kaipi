@@ -199,6 +199,9 @@ def run_turn(
             usage = usage + reply.usage
             last, dropped = reply.usage, dropped + reply.dropped_thinking
             messages.append({"role": "assistant", "content": reply.content})
+            # Keep a late reply for history and billing, but never publish or act on it.
+            if stop is not None and stop.is_set():
+                raise abort()
             for b in reply.content:
                 if b.get("type") == "text" and b["text"].strip():
                     hook("text", b["text"])
