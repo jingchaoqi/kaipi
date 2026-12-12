@@ -7,6 +7,7 @@ a byte-keyed prefix cache with the documented 20-position lookback.
 from __future__ import annotations
 
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -41,6 +42,12 @@ def test_smoke_script(tmp_path: Path, model: str | None) -> None:
     )
     assert result.returncode == 0, result.stdout[-6000:] + result.stderr[-3000:]
     assert "0 failed" in result.stdout
+
+
+def test_mock_starts_without_reverse_dns(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(socket, "gethostbyaddr", lambda ip: pytest.fail(f"Reverse lookup: {ip}"))
+    with mockapi.MockServer(0) as server:
+        assert server.server_address == ("127.0.0.1", server.server_port)
 
 
 @pytest.fixture(autouse=True)

@@ -29,15 +29,9 @@ jobs:
           uv run ruff format --check .
           uv run mypy --strict kaipi tests
 
-      - name: tests
+      - name: tests (including all four mock protocols)
         timeout-minutes: 5
-        run: uv run pytest -v -o faulthandler_timeout=60
-
-      - name: the four wire protocols against the mock endpoint
-        run: |
-          for m in claude-opus-5 gpt-5.6-terra gemini-3.7-flash deepseek-v4-flash; do
-            uv run python scripts/smoke.py --mock --model "$m"
-          done
+        run: uv run pytest -v --durations=10 -o faulthandler_timeout=60
 
   wheel:
     name: 打包

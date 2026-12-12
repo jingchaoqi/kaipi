@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A strict local mock of the three wire protocols kaipi speaks, for running the smoke test
+"""A strict local mock of the four wire protocols kaipi speaks, for running the smoke test
 without an API key.
 
 It is not a stand-in for the real thing, and it is deliberately built so it cannot pretend
@@ -35,6 +35,7 @@ import json
 import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from socketserver import TCPServer
 from typing import Any
 from urllib.parse import urlparse
 
@@ -703,16 +704,19 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class MockServer(ThreadingHTTPServer):
-    daemon_threads = True
-
     def __init__(self, port: int) -> None:
         super().__init__(("127.0.0.1", port), Handler)
         self.api = MockAPI()
 
+    def server_bind(self) -> None:
+        # HTTPServer resolves the host name on every bind. The mock only uses loopback.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
 
 def start(port: int = 0) -> tuple[MockServer, str]:
     httpd = MockServer(port)
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    threading.Thread(target=lambda: httpd.serve_forever(poll_interval=0.05), daemon=True).start()
     return httpd, f"http://127.0.0.1:{httpd.server_address[1]}"
 
 
