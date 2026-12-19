@@ -52,7 +52,8 @@ def primary_screen(stream: io.StringIO) -> str:
 
 
 @pytest.mark.parametrize(
-    "command", ["config", "go", "model", "provider", "resume", "rewind", "statusline", "tree"]
+    "command",
+    ["compact", "config", "go", "model", "provider", "resume", "rewind", "statusline", "tree"],
 )
 @pytest.mark.parametrize("cancel", ["\x1b", "\x03", "\x04"])
 def test_cancel_menu_leaves_no_conversation_output(

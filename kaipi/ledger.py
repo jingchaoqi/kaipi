@@ -5,15 +5,15 @@ from __future__ import annotations
 import json
 import os
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
 from kaipi import context, graph
-from kaipi.model import Depth, ReferenceEdge, Usage
-from kaipi.providers import BUILTIN
+from kaipi.model import Depth, Message, ReferenceEdge, Usage, blocks
+from kaipi.providers import BUILTIN, Provider
 from kaipi.store import State
 
 PACKAGED_PRICING = Path(__file__).resolve().parent / "pricing.toml"
@@ -42,7 +42,7 @@ Estimator = Callable[[str], int]
 class Price(BaseModel):
     provider: str = "anthropic"  # a key of pricing.toml [providers] or a built-in preset
     adaptive_thinking: bool = True
-    context: int = 0  # context window, for the status bar; 0 means unknown
+    context: int = 0  # context window in tokens, 0 means unknown
     input: float = 0.0
     cache_write: float = 0.0
     cache_read: float = 0.0
@@ -141,12 +141,47 @@ def estimate_tokens(text: str) -> int:
     return max(1, len(text) // 4)
 
 
+def input_limit(window: int, provider: Provider) -> int:
+    """Reserve the adapter's output allowance, or 10% for a small or custom endpoint."""
+    output = getattr(provider, "max_output_tokens", 0)
+    return window - (output if 0 < output < window // 2 else window // 10)
+
+
+def size(messages: Iterable[Message], *, system: str | None = None) -> int:
+    """Budget a request locally, including tool schema, framing and media."""
+
+    def tokens(text: str) -> int:
+        # Approximate four ASCII characters or one CJK character per token.
+        return (3 * len(text.encode()) - len(text) + 7) // 8
+
+    total = tokens(system) + 200 if system is not None else 0
+    for message in messages:
+        total += 4
+        for block in blocks(message["content"]):
+            kind = block["type"]
+            if kind == "image":
+                total += 2048
+            elif kind == "document":
+                total += max(2048, len(block["source"]["data"]) // 64)
+            else:
+                total += 4 + tokens(str(block.get("text", block)))
+    return total
+
+
 # --- burden ------------------------------------------------------------------
 
 
 def burden(state: State, leaf_id: str | None) -> int:
-    """Tokens every new trunk turn re-pays: the context size measured at the leaf."""
-    return state.nodes[leaf_id].context_tokens if leaf_id else 0
+    """Reuse measured usage until a change of prefix makes it stale."""
+    if not leaf_id:
+        return 0
+    node = state.nodes[leaf_id]
+    if state.compactions or node.checkpoint is None:
+        history = context.History(state, leaf_id)
+        if history.checkpoints.active != node.checkpoint:
+            messages = (m for _, turn in history.turns() for m in turn)
+            return size(messages, system=state.system_prompt)
+    return node.context_tokens
 
 
 def trunk_burden(state: State) -> int:
@@ -154,8 +189,12 @@ def trunk_burden(state: State) -> int:
 
 
 def own_tokens(state: State, node_id: str) -> int:
-    """What this node alone added to the context (API-measured, so >= 0 by clamping)."""
+    """Only subtract API measurements taken over the same prefix."""
     n = state.nodes[node_id]
+    if n.checkpoint is None or (
+        n.parent_id and n.checkpoint != state.nodes[n.parent_id].checkpoint
+    ):
+        return size(n.payload)
     parent = state.nodes[n.parent_id].context_tokens if n.parent_id else 0
     return max(0, n.context_tokens - parent)
 

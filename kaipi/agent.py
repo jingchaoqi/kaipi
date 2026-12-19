@@ -12,7 +12,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from kaipi import context, guard
+from kaipi import compact, context, guard
+from kaipi.compact import MAX_TOOL_OUTPUT as MAX_TOOL_OUTPUT
+from kaipi.compact import truncate as truncate
 from kaipi.model import (
     EdgeAdded,
     GraftBlock,
@@ -28,7 +30,6 @@ from kaipi.model import (
 from kaipi.providers import Provider, RateLimited, Reply, agent_env, redact
 from kaipi.store import Log
 
-MAX_TOOL_OUTPUT = 16_000  # ~4k tokens; the only automatic compression kaipi does
 MAX_STEPS = 30
 # A rate limit is a normal condition, not a failure: an entry-tier endpoint can allow as
 # few as 3 requests a minute, and one turn with six commands is seven requests in as many
@@ -50,13 +51,6 @@ class Interrupted(Exception):
     def __init__(self, node_id: str, usage: Usage) -> None:
         super().__init__(f"turn {node_id} was interrupted")
         self.node_id, self.usage = node_id, usage
-
-
-def truncate(s: str, limit: int = MAX_TOOL_OUTPUT) -> str:
-    if len(s) <= limit:
-        return s
-    half = limit // 2
-    return f"{s[:half]}\n[kaipi: {len(s) - limit} chars omitted]\n{s[-half:]}"
 
 
 def run_bash(cmd: str, cwd: Path, timeout: int = 300, stop: threading.Event | None = None) -> str:
@@ -112,16 +106,15 @@ def _kill(p: subprocess.Popen[str]) -> None:
 def _complete(
     provider: Provider,
     ctx: context.Context,
-    messages: list[Message],
     hook: Hook,
-    stop: threading.Event | None,
+    stop: threading.Event,
 ) -> Reply:
     """One request, waiting out the vendor's rate limit. The wait is announced (it is the
     difference between "slow" and "hung") and interruptible: Esc during it still stops."""
     for attempt in range(RATE_LIMIT_TRIES):
         try:
             hook("phase", "等待模型")
-            return provider.complete(ctx.system, messages, ctx.cache_points)
+            return provider.complete(ctx.system, ctx.messages, ctx.cache_points)
         except RateLimited as limit:
             if attempt == RATE_LIMIT_TRIES - 1:
                 raise
@@ -130,7 +123,7 @@ def _complete(
             hook("wait", f"被限流，{wait:.0f} 秒后重试（第 {attempt + 1}/{tries} 次）")
             end = time.monotonic() + wait
             while time.monotonic() < end:
-                if stop is not None and stop.is_set():
+                if stop.is_set():
                     raise
                 time.sleep(0.1)
     raise RuntimeError("unreachable")
@@ -151,21 +144,24 @@ def run_turn(
     request: TurnRequest | None = None,
     grafts: list[GraftBlock] | None = None,
     model_spec: str | None = None,
+    window: int = 0,
+    auto_compact: bool = True,
 ) -> str:
     """Create, run and freeze one node under leaf_id. Returns the new node id.
     `stop` interrupts the turn at the next step boundary; so does Ctrl-C, at once."""
-    state = log.state
-    ctx = context.build(state, leaf_id, edges, text, guard=exploration, grafts=grafts)
+    stop = stop or threading.Event()
+    model = model_spec or provider.model
+    history = context.History(log.state, leaf_id)
+    ctx = history.request(edges, text, guard=exploration, grafts=grafts)
     node_id = new_id()
-    log.append(
-        NodeCreated(
-            id=node_id, parent_id=leaf_id, model=model_spec or provider.model, request=request
-        )
-    )
+    log.append(NodeCreated(id=node_id, parent_id=leaf_id, model=model, request=request))
     for e in edges:
         log.append(EdgeAdded(edge=e.model_copy(update={"dst_id": node_id})))
 
-    messages: list[Message] = list(ctx.messages)
+    # Only the turn's own payload is frozen. The prefix may change between tool calls.
+    payload = ctx.messages[ctx.payload_start :]
+    budget = compact.Window(log, history, provider, model, window, stop, auto=auto_compact)
+    outgoing = ctx
     usage, last, dropped, dirty = Usage(), Usage(), 0, False
     tree0 = guard.snapshot(cwd)
     baseline = (tree0, guard.head(cwd)) if exploration and tree0 else None
@@ -181,7 +177,7 @@ def run_turn(
         log.append(
             NodeAborted(
                 id=node_id,
-                payload=messages[ctx.payload_start :],
+                payload=payload,
                 usage=usage,
                 grafts=ctx.grafts,
                 tree=tree,
@@ -193,14 +189,17 @@ def run_turn(
 
     try:
         for _ in range(max_steps):
-            if stop is not None and stop.is_set():
+            if stop.is_set():
                 raise abort()
-            reply = _complete(provider, ctx, messages, hook, stop)
+            outgoing = budget.prepare(node_id, outgoing, payload, last, hook)
+            if stop.is_set():
+                raise abort()
+            reply = _complete(provider, outgoing, hook, stop)
             usage = usage + reply.usage
             last, dropped = reply.usage, dropped + reply.dropped_thinking
-            messages.append({"role": "assistant", "content": reply.content})
+            payload.append({"role": "assistant", "content": reply.content})
             # Keep a late reply for history and billing, but never publish or act on it.
-            if stop is not None and stop.is_set():
+            if stop.is_set():
                 raise abort()
             for b in reply.content:
                 if b.get("type") == "text" and b["text"].strip():
@@ -215,7 +214,7 @@ def run_turn(
                 # Checked per command, not once per step: a stop that arrives while the
                 # model is answering must not then run `rm -rf build` because the reply
                 # happened to contain it.
-                if stop is not None and stop.is_set():
+                if stop.is_set():
                     raise abort()
                 cmd = str(call["input"].get("command", ""))
                 hook("cmd", cmd)
@@ -227,7 +226,7 @@ def run_turn(
                 user["content"].append({"type": "text", "text": guard.WARNING})
                 hook("guard", "working tree is dirty")
                 dirty, baseline = True, None  # warn once per turn
-            messages.append(user)
+            payload.append(user)
         else:
             hook("stop", "max_steps")
     except Interrupted:  # the user's own stop, already recorded: it is not a failure
@@ -248,10 +247,11 @@ def run_turn(
     log.append(
         NodeCompleted(
             id=node_id,
-            payload=messages[ctx.payload_start :],
+            payload=payload,
             grafts=ctx.grafts,
             usage=usage,
             context_tokens=last.context + last.output,
+            checkpoint=None if budget.shortened else outgoing.checkpoint,
             dropped_thinking=dropped,
             tree=tree1,
             paths=guard.changed(cwd, tree0, tree1),

@@ -289,7 +289,7 @@ def test_statusline_directory_and_context_modes(
 
     session = core.Session(tmp_path)
     session.cwd = tmp_path / "project"
-    monkeypatch.setattr(ledger, "trunk_burden", lambda state: used)
+    monkeypatch.setattr(ledger, "burden", lambda state, leaf: used)
     monkeypatch.setattr(ledger.Pricing, "price", lambda self, spec: ledger.Price(context=limit))
     settings.save({"statusline": dict.fromkeys(settings.STATUSLINE_ITEMS, "off") | {field: mode}})
     assert fragment_list_to_text(to_formatted_text(ANSI(views.status(session, 300)))) == expected

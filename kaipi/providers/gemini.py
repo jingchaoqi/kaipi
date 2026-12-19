@@ -99,6 +99,8 @@ def usage_from(u: dict[str, Any]) -> Usage:
 
 
 class GeminiProvider:
+    max_output_tokens = MAX_TOKENS
+
     def __init__(self, model: str, *, base_url: str, api_key: str) -> None:
         self.model = model
         self.seq = 0
@@ -109,7 +111,7 @@ class GeminiProvider:
             "systemInstruction": {"parts": [{"text": system}]},
             "contents": to_contents(messages),
             "tools": [BASH_TOOL],
-            "generationConfig": {"maxOutputTokens": MAX_TOKENS},
+            "generationConfig": {"maxOutputTokens": self.max_output_tokens},
         }
         r = self.client.post(f"/models/{self.model}:generateContent", json=body)
         if r.status_code == 429:

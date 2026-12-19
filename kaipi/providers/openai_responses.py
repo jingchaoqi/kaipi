@@ -118,6 +118,8 @@ def usage_from(u: dict[str, Any]) -> Usage:
 
 
 class OpenAIResponsesProvider:
+    max_output_tokens = MAX_TOKENS
+
     def __init__(self, model: str, *, base_url: str, api_key: str) -> None:
         self.model = model
         self.client = http(base_url, {"Authorization": f"Bearer {api_key}"})
@@ -130,7 +132,7 @@ class OpenAIResponsesProvider:
             "tools": [BASH_TOOL],
             "store": False,
             "include": ["reasoning.encrypted_content"],
-            "max_output_tokens": MAX_TOKENS,
+            "max_output_tokens": self.max_output_tokens,
         }
         r = self.client.post("/responses", json=body)
         if r.status_code == 429:

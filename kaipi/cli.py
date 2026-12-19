@@ -112,6 +112,14 @@ def _use_tui() -> bool:
     return sys.stdin.isatty() and sys.stdout.isatty() and not os.environ.get("KAIPI_PLAIN")
 
 
+def _numbered_choice(title: str, rows: list[tuple[str, str]]) -> str | None:
+    typer.echo(f"{BOLD}{title}{RESET}")
+    for i, (_, line) in enumerate(rows, 1):
+        typer.echo(f"  {i:>2}. {line}")
+    pick = typer.prompt(tr("序号（回车取消）"), default=0, type=int, show_default=False)
+    return rows[pick - 1][0] if 1 <= pick <= len(rows) else None
+
+
 def pick_session(s: core.Session) -> str | None:
     """Use the keyboard menu on a tty, with a numbered fallback for plain input."""
     if _use_tui():
@@ -119,11 +127,7 @@ def pick_session(s: core.Session) -> str | None:
 
         return picker(s)
     rows = views.session_rows(s.cwd, s.log.path.name)
-    typer.echo(tr("{BOLD}这个目录里的对话{RESET}", BOLD=BOLD, RESET=RESET))
-    for i, (_, line) in enumerate(rows, 1):
-        typer.echo(f"  {i:>2}. {line}")
-    pick = typer.prompt(tr("序号（回车取消）"), default=0, type=int, show_default=False)
-    return rows[pick - 1][0].stem if 1 <= pick <= len(rows) else None
+    return _numbered_choice(tr("这个目录里的对话"), [(p.stem, line) for p, line in rows])
 
 
 OUT_LINES = 4  # of a command's output, in the terminal
@@ -411,6 +415,32 @@ def _pick_node(s: core.Session, name: str, emit: Callable[[list[str]], None]) ->
     return ref
 
 
+def _compact(s: core.Session) -> str | None:
+    if not s.leaf:
+        return tr("没有可压缩的新轮次")
+    title, rows = views.compact_menu(s)
+    if not _use_tui():
+        action = _numbered_choice(title, rows)
+        if action is None:
+            return None
+    else:
+        from kaipi import menus
+
+        hint = tr("↑↓ 选择 · Enter 确认 · Esc 返回")
+        action = menus.select(title, rows, rows[0][0], "\n" + hint)
+    if action == "":
+        typer.echo(tr("正在压缩历史，按 Esc 停止…"))
+        with EscWatcher() as stop:
+            s.compact(stop=stop)
+        return tr("历史已压缩，可在 /compact 中撤销")
+    s.compact(action)
+    return {
+        "undo": tr("已撤销上一次压缩"),
+        "off": tr("已恢复全部原文，当前路径暂停自动压缩"),
+        "on": tr("已重新启用当前路径的压缩"),
+    }[action]
+
+
 def slash(s: core.Session, cmd: views.Slash, *, emit: Callable[[list[str]], None] = say) -> bool:
     """A slash command in the terminal. False means quit."""
     name, args = cmd.name, cmd.args
@@ -440,6 +470,10 @@ def slash(s: core.Session, cmd: views.Slash, *, emit: Callable[[list[str]], None
             plan = update.prepare(typer.echo)
             if plan:
                 raise update.Ready(plan)
+        case "compact":
+            cmd.no_args()
+            if result := _compact(s):
+                emit([result])
         case "retry":
             cmd.no_args()
             cli_turn(s, "", retry=True)

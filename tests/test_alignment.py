@@ -66,7 +66,7 @@ def test_settings_values_align_in_rendered_menu(
     assert frames
     rows = frames[0]
     if command == "config":
-        labels = [tr("每日自动检查更新"), tr("语言")]
+        labels = [tr("每日自动检查更新"), tr("语言"), tr("自动压缩上下文")]
         notice = tr("修改立即保存并生效")
     else:
         labels = [tr(title) for title in settings.STATUSLINE_ITEMS.values()]

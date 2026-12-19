@@ -85,15 +85,15 @@ def session_on(url: str, model: str, provider_env: str, path: str = "/v1") -> tu
     return s, tally, root
 
 
-@pytest.mark.parametrize(
-    "model,env,path",
-    [
-        ("claude-opus-5", "ANTHROPIC", ""),
-        ("openai/gpt-5.6-terra", "OPENAI", "/v1"),
-        ("deepseek/deepseek-v4-flash", "DEEPSEEK", "/v1"),
-        ("gemini/gemini-3.7-flash", "GEMINI", "/v1beta"),
-    ],
-)
+PROTOCOLS = [
+    ("claude-opus-5", "ANTHROPIC", ""),
+    ("openai/gpt-5.6-terra", "OPENAI", "/v1"),
+    ("deepseek/deepseek-v4-flash", "DEEPSEEK", "/v1"),
+    ("gemini/gemini-3.7-flash", "GEMINI", "/v1beta"),
+]
+
+
+@pytest.mark.parametrize("model,env,path", PROTOCOLS)
 def test_retry_sends_the_original_request_over_every_protocol(
     endpoint: tuple[mockapi.MockServer, str], model: str, env: str, path: str
 ) -> None:
@@ -112,6 +112,39 @@ def test_retry_sends_the_original_request_over_every_protocol(
     assert replacement != original and s.log.state.nodes[replacement].parent_id is None
     assert srv.api.requests[-1]["body"] == first
     assert graph.trunk(s.log.state) == replacement
+
+
+@pytest.mark.parametrize("model,env,path", PROTOCOLS)
+def test_changed_prefix_replays_only_valid_reasoning(
+    endpoint: tuple[mockapi.MockServer, str], model: str, env: str, path: str
+) -> None:
+    srv, url = endpoint
+
+    class CompactBrain(mockapi.Brain):
+        def act(self, turn: mockapi.Turn) -> dict[str, Any]:
+            if turn.last_user_text.startswith("<transcript>"):
+                return {"text": '{"goal":"brief summary","progress":"done","next":"none"}'}
+            if not turn.commands_this_turn:
+                return {"command": "echo result"}
+            return {"text": "finished"}
+
+    srv.api.brain = CompactBrain()
+    s, tally, _ = session_on(url, model, env, path)
+    s.rename("prefix changes")
+    n1, _ = core.run_input(s, "first question")
+    n2, _ = core.run_input(s, "second question")
+    original = s.log.state.nodes[n2].model_dump_json()
+    s.go(n1)
+    s.compact()
+    s.go(n2)
+    core.run_input(s, "after summary")
+    assert "brief summary" in str(srv.api.requests[-1]["body"])
+    s.compact("undo")
+    core.run_input(s, "after undo")
+    wire = str(srv.api.requests[-1]["body"])
+    assert "first question" in wire and "brief summary" not in wire
+    assert s.log.state.nodes[n2].model_dump_json() == original
+    assert ledger.report(s.log.state, s.pricing).usage == tally.usage
 
 
 def test_a_long_tool_loop_does_not_break_the_next_turn_cache(endpoint) -> None:  # type: ignore[no-untyped-def]

@@ -59,6 +59,7 @@ def _run(
 def select(title: str, rows: Sequence[tuple[T, AnyFormattedText]], current: T, hint: str) -> T:
     """Enter accepts the highlighted row. Cancellation unwinds the enclosing prompt."""
     choices = _choices(rows, current)
+    choices.show_scrollbar = len(rows) > MAX_ROWS
     keys = KeyBindings()
 
     @keys.add("enter", eager=True)
@@ -71,7 +72,7 @@ def select(title: str, rows: Sequence[tuple[T, AnyFormattedText]], current: T, h
     def cancel(event: KeyPressEvent) -> None:
         event.app.exit(exception=KeyboardInterrupt())
 
-    _run(title, choices, keys, hint)
+    _run(title, choices, keys, hint, max_rows=min(len(rows), MAX_ROWS))
     return choices.current_value
 
 

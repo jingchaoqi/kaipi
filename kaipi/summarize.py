@@ -1,10 +1,11 @@
-"""Path summaries for `leaf+summary` grafts, generated lazily by a cheap model."""
+"""Isolated summary requests and lazy path summaries for grafts."""
 
 from __future__ import annotations
 
-from kaipi import context, graph, model
+from kaipi import context, graph, ledger, model
+from kaipi.i18n import tr
 from kaipi.model import SummaryGenerated
-from kaipi.providers import Provider
+from kaipi.providers import Provider, Reply, redact
 from kaipi.store import Log
 
 PROMPT = (
@@ -14,6 +15,13 @@ PROMPT = (
 )
 
 
+def request(provider: Provider, prompt: str, text: str, window: int) -> Reply:
+    body = [context.input_message(redact(text))]
+    if window and ledger.size(body, system=prompt) > ledger.input_limit(window, provider):
+        raise ValueError(tr("历史过长，无法生成摘要。请切换到更大窗口的模型"))
+    return provider.complete(prompt, body, [])
+
+
 def ensure_summary(
     log: Log,
     provider: Provider,
@@ -21,6 +29,7 @@ def ensure_summary(
     leaf_id: str | None,
     *,
     model_spec: str | None = None,
+    window: int = 0,
 ) -> str:
     path = graph.path_below_lca(log.state, node_id, leaf_id)
     if not path:
@@ -28,9 +37,7 @@ def ensure_summary(
     if cached := log.state.nodes[node_id].path_summaries.get(path[0].id):
         return cached
     body = "\n\n".join(context.leaf_text(n) for n in path)
-    reply = provider.complete(
-        PROMPT, [{"role": "user", "content": [{"type": "text", "text": body}]}], []
-    )
+    reply = request(provider, PROMPT, body, window)
     text = model.text_of(reply.content).strip()
     # The event is appended even when the text is empty: that request was really made and
     # really billed, and a ledger that hid it would be lying. It is the caller who then

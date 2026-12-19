@@ -110,6 +110,8 @@ def usage_from(u: dict[str, Any]) -> Usage:
 
 
 class OpenAICompatProvider:
+    max_output_tokens = MAX_TOKENS
+
     def __init__(self, model: str, *, base_url: str, api_key: str = "") -> None:
         self.model = model
         self.client = http(base_url, {"Authorization": f"Bearer {api_key}"})
@@ -119,7 +121,7 @@ class OpenAICompatProvider:
             "model": self.model,
             "messages": to_openai(system, messages),
             "tools": [BASH_TOOL],
-            "max_completion_tokens": MAX_TOKENS,
+            "max_completion_tokens": self.max_output_tokens,
         }
         r = self.client.post("/chat/completions", json=body)
         if r.status_code == 429:

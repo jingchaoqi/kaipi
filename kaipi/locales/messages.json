@@ -143,10 +143,6 @@
     "zh": "\n{bold}kaipi {v1} · 状态{reset}\n",
     "en": "\n{bold}kaipi {v1} · Status{reset}\n"
   },
-  "\n  {dim}上下文为当前节点最近请求记录；待嫁接内容未计入。{reset}\n": {
-    "zh": "\n  {dim}上下文为当前节点最近请求记录；待嫁接内容未计入。{reset}\n",
-    "en": "\n  {dim}Context reflects the current node's latest request; pending grafts are excluded.{reset}\n"
-  },
   "探索分支未并入主干": {
     "zh": "探索分支未并入主干",
     "en": "Exploration branches kept out of the trunk"
@@ -170,10 +166,6 @@
   "{v0}  {when}  {v2:>3} 轮  {v3}{mark}": {
     "zh": "{v0}  {when}  {v2:>3} 轮  {v3}{mark}",
     "en": "{v0}  {when}  {v2:>3} turns  {v3}{mark}"
-  },
-  "{BOLD}这个目录里的对话{RESET}": {
-    "zh": "{BOLD}这个目录里的会话{RESET}",
-    "en": "{BOLD}Sessions in this directory{RESET}"
   },
   "序号（回车取消）": {
     "zh": "序号（回车取消）",
@@ -1470,5 +1462,121 @@
   "↑ 撤回最新排队消息": {
     "zh": "↑ 撤回最新排队消息",
     "en": "↑ Recall the most recently queued message"
+  },
+  "\n  {dim}上下文按当前路径统计，压缩状态变化后使用估算值，待嫁接内容未计入。{reset}\n": {
+    "zh": "\n  {dim}上下文按当前路径统计，压缩状态变化后使用估算值，待嫁接内容未计入。{reset}\n",
+    "en": "\n  {dim}Context follows the current path and is estimated after a summary change. Pending grafts are excluded.{reset}\n"
+  },
+  "自动压缩上下文": {
+    "zh": "自动压缩上下文",
+    "en": "Auto-compact context"
+  },
+  "没有可压缩的新轮次": {
+    "zh": "没有可压缩的新轮次",
+    "en": "No new turns to compact"
+  },
+  "历史过长，无法生成摘要。请切换到更大窗口的模型": {
+    "zh": "历史过长，无法生成摘要。请切换到更大窗口的模型",
+    "en": "Too much history to summarize. Switch to a model with a larger context window."
+  },
+  "未获得更短的完整摘要，原上下文已保留": {
+    "zh": "未获得更短的完整摘要，原上下文已保留",
+    "en": "No shorter, complete summary received. Kept the original context."
+  },
+  "当前路径没有可撤销的压缩": {
+    "zh": "当前路径没有可撤销的压缩",
+    "en": "No active summary to undo on this path"
+  },
+  "自动压缩未生效 · {reason}": {
+    "zh": "自动压缩未生效 · {reason}",
+    "en": "Auto-compaction skipped · {reason}"
+  },
+  "本次请求已缩短工具输出，节点保留原始记录": {
+    "zh": "本次请求已缩短工具输出，节点保留原始记录",
+    "en": "Tool output shortened for this request. Full results kept in the node."
+  },
+  "正在压缩历史，按 Esc 停止…": {
+    "zh": "正在压缩历史，按 Esc 停止…",
+    "en": "Compacting history. Press Esc to stop…"
+  },
+  "压缩历史": {
+    "zh": "压缩历史",
+    "en": "Compacting"
+  },
+  "压缩已取消": {
+    "zh": "压缩已取消",
+    "en": "Compaction cancelled"
+  },
+  "上下文空间不足，请用 /compact 压缩历史、减少输入或切换更大窗口的模型": {
+    "zh": "上下文空间不足，请用 /compact 压缩历史、减少输入或切换更大窗口的模型",
+    "en": "Insufficient context space. Use /compact, shorten the input or switch to a larger window."
+  },
+  "当前路径已暂停压缩": {
+    "zh": "当前路径已暂停压缩",
+    "en": "Compaction paused on this path"
+  },
+  "未知的压缩操作": {
+    "zh": "未知的压缩操作",
+    "en": "Unknown compaction action"
+  },
+  "压缩当前路径的上下文或恢复原文": {
+    "zh": "压缩当前路径的上下文或恢复原文",
+    "en": "Compact this path or restore the original messages"
+  },
+  "上下文压缩": {
+    "zh": "上下文压缩",
+    "en": "Context compaction"
+  },
+  "当前用量": {
+    "zh": "当前用量",
+    "en": "Current usage"
+  },
+  "已节省约": {
+    "zh": "已节省约",
+    "en": "Est. savings"
+  },
+  "压缩当前上下文": {
+    "zh": "压缩当前上下文",
+    "en": "Compact current context"
+  },
+  "再次压缩": {
+    "zh": "再次压缩",
+    "en": "Compact again"
+  },
+  "撤销上一次压缩": {
+    "zh": "撤销上一次压缩",
+    "en": "Undo last compaction"
+  },
+  "恢复全部原文": {
+    "zh": "恢复全部原文",
+    "en": "Restore all original messages"
+  },
+  "重新启用压缩": {
+    "zh": "重新启用压缩",
+    "en": "Re-enable compaction"
+  },
+  "↑↓ 选择 · Enter 确认 · Esc 返回": {
+    "zh": "↑↓ 选择 · Enter 确认 · Esc 返回",
+    "en": "↑↓ Select · Enter Confirm · Esc Back"
+  },
+  "已压缩": {
+    "zh": "已压缩",
+    "en": "Compacted"
+  },
+  "历史已压缩，可在 /compact 中撤销": {
+    "zh": "历史已压缩，可在 /compact 中撤销",
+    "en": "History compacted. Open /compact to undo."
+  },
+  "已撤销上一次压缩": {
+    "zh": "已撤销上一次压缩",
+    "en": "Last compaction undone"
+  },
+  "已恢复全部原文，当前路径暂停自动压缩": {
+    "zh": "已恢复全部原文，当前路径暂停自动压缩",
+    "en": "Original messages restored. Auto-compaction paused on this path."
+  },
+  "已重新启用当前路径的压缩": {
+    "zh": "已重新启用当前路径的压缩",
+    "en": "Compaction re-enabled on this path"
   }
 }

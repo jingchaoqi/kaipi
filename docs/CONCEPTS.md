@@ -188,7 +188,8 @@ For a new node under leaf L:
 
 ```
 context = system_prompt
-        + payloads of all live nodes on lineage(L), in lineage order
+        + the active summary of the live lineage prefix, if any
+        + remaining live turns on lineage(L), in lineage order
         + ONE user message holding every graft block, in the order the user gave
         + the new user input (prefixed by the read-only notice on explorations)
 ```
@@ -206,8 +207,8 @@ is prefix and descendants inherit it through the cache.
 what a graft really carries can be read rather than inferred. It sends nothing, so a
 `leaf+summary` graft with no summary yet shows `(no summary available)` there.
 
-Context is a pure function of (leaf, reference edges, archived set). The only
-session-level input is the system prompt, which is frozen at `session_started`
+For a given log, the leaf, reference edges, live nodes and applicable summary events
+determine the history. The shared system prompt is frozen at `session_started`
 (`AGENTS.md` is snapshotted into it) because editing it invalidates every cache below.
 
 The model is not session-level: each node records the model it ran on, and the next node
@@ -235,6 +236,61 @@ descendants inherit it, and a trunk that was never read-only carries nothing. Th
 case needs no special handling: an old trunk that became an ordinary branch gets the
 read-only notice on its next turn like any other exploration.
 
+### 4.1 Reversible context compaction
+
+`/compact` opens a menu with current usage and estimated savings. The command takes no
+arguments. Use ↑↓ to select an action, Enter to confirm or Esc to return without changes.
+Compacting calls `Session.compact()` to summarize the current live path through the cursor.
+A `compacted` event records the scope node, the last whole turn covered, the summary,
+its model and usage, and local before/after estimates. Successful summaries get stable
+session numbers S1, S2, … in log order. They consume no node number. The original
+payloads, attachments, grafts, edges, code snapshots, cursor and replay remain intact.
+The summary itself is lossy. Restoring history reads the original messages from the log.
+
+A summary applies only to its scope node and descendants. For example, compacting
+N1 → N2 → N5 leaves N1 → N2 → N3 unchanged. The deepest covered prefix wins, with
+newer summaries breaking ties. A subsequent summary can consume the active summary
+and additional complete turns. The effective prefix carries its last guard notice
+verbatim so promoting an exploration still releases the read-only constraint.
+
+Core keeps summary numbers and actions internal to the API. `Session.checkpoints()`
+or `Session.compact("list")` reads the available summaries and active number.
+Undo (`undo`) excludes the active summary on this path and its descendants, revealing
+the preceding summary or the original history. Restoring all messages (`off`) also
+pauses automatic compaction here. Re-enabling (`on`) reuses the available summaries.
+These changes fold from `compaction_changed` events and survive resume without another
+model call. Logs without these events use the original history.
+
+The selected provider generates a handoff in an isolated request. It receives visible
+transcript text, commands, bounded result excerpts and media labels. Application prompts,
+private reasoning, binary data, pending grafts, the in-progress turn and unrelated branches
+stay out. Summary tool calls are never executed. Core validates a JSON handoff with
+nonempty goal, progress and next-step fields. Malformed, incomplete, cancelled or
+non-shrinking summaries leave the request history unchanged. Returned usage is billed even then.
+
+### 4.2 Window checks
+
+Core checks the assembled request before each agent step. The local estimate includes
+the system prompt, tool schema, media, pending grafts and in-progress turn. Comparable
+API measurements provide a lower bound. The budget reserves the adapter's maximum
+output, with a 10% fallback for small or custom endpoints. Tokenization and media costs
+vary by vendor. Unknown windows retain manual compaction and skip automatic checks.
+
+`/config` enables or disables automatic compaction, on by default. At 85% of the
+selected window, or earlier if output space requires it, Core tries once per turn
+to summarize older turns. It aims to keep the latest whole turns, system and current
+input within 40% before adding the summary. The new child owns this summary so
+exploring from a shared ancestor leaves the trunk unchanged. Failed attempts and
+retries cannot inherit a sibling's summary. Local previews use the current saved
+selection, without triggering future compression or generating pending graft summaries.
+
+During a signed tool exchange the prefix stays fixed. If needed, automatic mode
+shortens only the latest unsent tool results on the wire, preserving IDs, command pairs
+and stored outputs. If the effective input still exceeds the budget, the attempt aborts
+before sending it and remains retryable. A failed compaction can fall back to the
+original request only within budget. Oversized graft summaries use the existing
+leaf-only fallback.
+
 ## 5. The seven invariants (each has a test)
 
 1. Every node has exactly one parent.
@@ -243,7 +299,7 @@ read-only notice on its next turn like any other exploration.
 3. A completed node's payload is frozen; grafts are snapshots.
 4. The trunk only receives explicit grafts.
 5. Explorations do not change the disk.
-6. Context is derived deterministically from (leaf, reference edges, archived set).
+6. The log, live lineage, reference edges and applicable summary events determine context.
 7. An aborted turn is billed and never re-read: its tokens are in the ledger, its payload
    is in no future request, and the cursor sits on its parent.
 
@@ -251,7 +307,7 @@ read-only notice on its next turn like any other exploration.
 
 | Question | Decision | Why |
 |---|---|---|
-| Archiving a mid-lineage node: who becomes the children's parent? | Not allowed. Archive is always a whole subtree. | Keeps every live lineage append-only, so no operation rewrites a cached prefix or invalidates preserved-thinking blocks. `ledger.cache_color` still *computes* red/green rather than assuming green. |
+| Archiving a mid-lineage node: who becomes the children's parent? | Not allowed. Archive is always a whole subtree. | Archiving keeps every remaining live lineage intact. `ledger.cache_color` still *computes* red/green rather than assuming green. |
 | Fork point when the first sibling is created | Computed from the graph as it is when the request is sent | The first exploration pays one cache write; later siblings share from the fork. |
 | Interrupted turn | Tombstone on fold | No partial payloads. |
 | Exploration dirtied the tree and the user re-pins it as trunk | Allowed with a warning | §6 of the prompt says so; the ledger does not intervene. |
@@ -383,9 +439,9 @@ The line keeps its existing space even when all elements are hidden to avoid lay
 The read-only `/status` command (also `kaipi status`) shows the version, selected
 model and provider, session, working directory, cursor, next-turn mode, pending
 graft count, token usage, cache reads and estimated session cost.
-Context usage is the current cursor node's last recorded request, compared with the
-selected model's window from pricing; it is not a next-request token estimate and excludes
-pending grafts. Empty sessions and unknown windows are labelled explicitly. Unpriced
+The status bar and `/status` compare the cursor's last measurement with the selected
+model's window. Changes to the effective prefix use a local estimate until the next
+measurement. Both exclude pending grafts. The bar highlights usage from 70%. Empty sessions and unknown windows are labelled explicitly. Unpriced
 historical usage is marked in the cost line. It neither creates a turn nor calls a model.
 
 `/inspect-context` serializes only the next request's `system` and `messages` as JSON text
@@ -611,7 +667,7 @@ the permanent rate effective December 1, 2026. Pricing comments record alternate
 OpenCode Go tokens count toward usage. Its allowance rates are documented separately
 from the local dollar estimate, which excludes subscriptions and optional Extra Usage.
 OpenRouter rates are catalog estimates because the price varies by routed backend.
-Turns, titles and graft summaries store the configured provider-qualified model when
+Turns, titles, graft summaries and context summaries store the configured provider-qualified model when
 present, so their costs use the selected region or platform's price. Requests use the
 underlying model ID. Existing events keep the model identifiers they originally stored.
 Cache write rates apply only when the provider adapter records writes separately.
@@ -682,15 +738,16 @@ mode also accepts archived nodes.
 
 ## 9. Cache breakpoints
 
-Anthropic allows four `cache_control` breakpoints per request. kaipi uses exactly:
+Anthropic allows four `cache_control` breakpoints per request. kaipi uses up to four positions.
 
 1. end of the system prompt (caches tools + system),
 2. the last message of the fork point (nearest ancestor with ≥ 2 live children),
 3. the last message of the current lineage,
 4. the last message of the request (moves with every tool step).
 
-Sibling explorations therefore share the prefix up to the fork. Breakpoints are added
-when the request is built and never stored in payloads.
+Sibling explorations with the same summary share their prefix up to the fork.
+A summary can occupy a spare history breakpoint. Fork and lineage end have priority.
+Breakpoints are added when the request is built and never stored in payloads.
 
 These four positions are what makes sibling explorations share a prefix: measured against
 the mock endpoint, two explorations from the same fork read byte-identical amounts, and the
@@ -698,6 +755,7 @@ first request of each trunk turn reads the previous turn back through the 20-pos
 lookback window rather than rewriting it.
 
 Preserved thinking (Claude Fable 5.1) binds thinking blocks to the prefix that produced
-them. kaipi never edits history, but sends `prefix_mismatch_behavior: drop_block` so
-that if a prefix ever changes the API degrades instead of failing, and the count of
-dropped blocks is recorded on the node and shown in the ledger.
+them. Each completed turn records its summary number (zero for original history, null
+for wire-shortened tool results). Replaying a turn over a different prefix omits stale
+reasoning blocks and signatures in the request copy only. Anthropic also receives
+`prefix_mismatch_behavior: drop_block`. The ledger reports drops returned by the API.

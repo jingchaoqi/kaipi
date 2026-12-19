@@ -66,6 +66,10 @@ def config() -> None:
                 tr("开") if settings.auto_check_updates() else tr("关"),
             ),
             "language": (tr("语言"), i18n.LANGUAGES[i18n.language()]),
+            "auto_compact": (
+                tr("自动压缩上下文"),
+                tr("开") if settings.auto_compact() else tr("关"),
+            ),
         }
 
     def change(key: str, step: int) -> None:
@@ -75,7 +79,9 @@ def config() -> None:
             settings.save({"language": selected})
             return
         enabled = step > 0
-        if enabled != settings.auto_check_updates():
+        if key == "auto_compact":
+            settings.save({key: enabled})
+        elif enabled != settings.auto_check_updates():
             settings.set_auto_check_updates(enabled)
             if enabled:
                 update.background(typer.echo)

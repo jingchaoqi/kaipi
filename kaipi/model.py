@@ -94,6 +94,7 @@ class Node(BaseModel):
     payload: list[Message] = Field(default_factory=list)
     grafts: list[GraftBlock] = Field(default_factory=list)
     usage: Usage = Field(default_factory=Usage)  # summed over every request of the turn
+    checkpoint: int | None = 0  # 0 for original history, None for shortened tool results
     context_tokens: int = 0  # context size measured by the API on the turn's last request
     tree: str | None = None  # git tree of the working tree when the turn ended (rewind target)
     paths: list[str] = Field(default_factory=list)  # files this turn changed on disk
@@ -136,6 +137,7 @@ class NodeCompleted(_Ev):
     grafts: list[GraftBlock] = Field(default_factory=list)
     usage: Usage
     context_tokens: int = 0
+    checkpoint: int | None = 0
     dropped_thinking: int = 0
     tree: str | None = None
     paths: list[str] = Field(default_factory=list)
@@ -202,6 +204,26 @@ class SummaryGenerated(_Ev):
     usage: Usage = Field(default_factory=Usage)
 
 
+class Compacted(_Ev):
+    """An alternative prefix for this branch. Empty summaries account for failed calls."""
+
+    type: Literal["compacted"] = "compacted"
+    node_id: str  # visible from here down
+    through: str  # last whole node replaced, possibly earlier than node_id
+    summary: str
+    model: str
+    usage: Usage
+    before: int
+    after: int
+
+
+class CompactionChanged(_Ev):
+    type: Literal["compaction_changed"] = "compaction_changed"
+    node_id: str
+    action: Literal["undo", "off", "on"]
+    target: int = 0  # summary number for undo
+
+
 Event = Annotated[
     SessionStarted
     | NodeCreated
@@ -214,6 +236,8 @@ Event = Annotated[
     | TrunkPinned
     | SessionRenamed
     | SessionTitleGenerated
-    | SummaryGenerated,
+    | SummaryGenerated
+    | Compacted
+    | CompactionChanged,
     Field(discriminator="type"),
 ]

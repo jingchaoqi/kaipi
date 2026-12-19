@@ -14,10 +14,13 @@ cache reads are 0.1× base input on most models but 0.025× on Claude Fable 5.1,
 The context size measured by the API on the last request of the trunk leaf's turn
 (`context_tokens` = uncached + cache write + cache read + that request's output). It is
 what every future trunk turn re-reads — the compound-interest number. Printed after
-every turn.
+every turn. The status bar follows the cursor, which can be on a different branch.
+When the selected summary changes, these figures use a local estimate of the effective
+prefix until a comparable API measurement is available.
 
 A node's **own tokens** = its `context_tokens` − its parent's, clamped at 0. That is
-what the tree view shows per node.
+what the tree view shows per node. A change of prefix uses a local estimate of the
+node payload because the two measurements cover different histories.
 
 ## Operation previews
 
@@ -45,6 +48,15 @@ For every leaf not on the trunk (live or archived), the ledger reports:
 
 Cache reads on the first request of an exploration will typically cover the prefix up
 to the fork point; the CLI prints `cache read x/y` after each turn so this is visible.
+
+## Context summaries
+
+Each `compacted` event bills a separate call to the selected model, including replies
+that did not produce a usable summary. Undoing or disabling a summary keeps that spend.
+The `/compact` menu estimates savings by comparing the original turns with their
+active summary, including turns covered by earlier summaries.
+Changing the active summary can cause a new cache write. The graph colour checks only
+for holes in live lineages. Projected savings exclude compaction.
 
 ## Graft summaries
 

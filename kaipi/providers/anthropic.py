@@ -34,6 +34,8 @@ BASH_TOOL_COMPAT: dict[str, Any] = {
 
 
 class AnthropicProvider:
+    max_output_tokens = MAX_TOKENS
+
     def __init__(
         self,
         model: str,
@@ -69,7 +71,7 @@ class AnthropicProvider:
                 msgs[i] = {**msgs[i], "content": [*blocks[:-1], marked]}
         body: dict[str, Any] = {
             "model": self.model,
-            "max_tokens": MAX_TOKENS,
+            "max_tokens": self.max_output_tokens,
             "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
             "tools": [BASH_TOOL_COMPAT if self.compat else BASH_TOOL],
             "messages": msgs,

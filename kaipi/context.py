@@ -1,13 +1,16 @@
-"""Context assembly (§2.4). Pure: (leaf, reference edges, archived set) -> request."""
+"""Deterministic context assembly from the live lineage and its checkpoints (§4)."""
 
 from __future__ import annotations
+
+from collections.abc import Iterator
+from typing import NamedTuple
 
 from pydantic import BaseModel, Field
 
 from kaipi import graph
 from kaipi.attachments import TAG as ATTACHMENT_TAG
 from kaipi.attachments import Input
-from kaipi.model import GraftBlock, Message, Node, ReferenceEdge, blocks, text_of, texts
+from kaipi.model import Compacted, GraftBlock, Message, Node, ReferenceEdge, blocks, text_of, texts
 from kaipi.store import State
 
 GRAFT_TAG = "<kaipi:graft"
@@ -30,6 +33,7 @@ RELEASE_TEXT = (
 
 class Context(BaseModel):
     system: str
+    checkpoint: int = 0
     messages: list[Message]
     cache_points: list[int] = Field(default_factory=list)  # message indices (fork, lineage end)
     grafts: list[GraftBlock] = Field(default_factory=list)
@@ -162,6 +166,115 @@ def standing_notice(messages: list[Message]) -> str:
 # --- assembly -------------------------------------------------------------------
 
 
+class Checkpoints(NamedTuple):
+    enabled: bool
+    records: dict[int, Compacted]
+    active: int
+
+
+def summary_message(text: str, notice: str) -> Message:
+    return input_message(f"<kaipi:summary>\n{text}\n</kaipi:summary>", notice=notice)
+
+
+def _replay(node: Node, checkpoint: int) -> list[Message]:
+    """Signed reasoning is only valid over the exact prefix that produced it."""
+    if node.checkpoint == checkpoint:
+        return node.payload
+    out = []
+    for m in node.payload:
+        if m["role"] == "user":
+            out.append(m)
+            continue
+        content = [
+            {k: v for k, v in b.items() if k != "signature"}
+            for b in blocks(m["content"])
+            if b["type"] in ("text", "tool_use")
+        ]
+        if content:
+            out.append({**m, "content": content})
+    return out
+
+
+class History:
+    """One live path, shared by request assembly, summarization and accounting."""
+
+    def __init__(self, state: State, leaf: str | None, *, pending: str | None = None) -> None:
+        self.state, self.leaf = state, leaf
+        if leaf and state.nodes[leaf].status != "live":
+            raise ValueError(f"{leaf} is not live")
+        self.path = graph.live_lineage(state, leaf) if leaf else []
+        ids = {n.id for n in self.path}
+        enabled, undone = True, set[int]()
+        for change in state.compaction_controls:
+            if change.node_id not in ids:
+                continue
+            if change.action == "undo":
+                undone.add(change.target)
+            else:
+                enabled = change.action == "on"
+        records = {
+            i: r
+            for i, r in enumerate(state.compactions, 1)
+            if (r.node_id in ids or r.node_id == pending) and r.through in ids and i not in undone
+        }
+        # Prefer the deepest covered prefix, then the newest summary at that depth.
+        active = max(records, key=lambda i: (state.nodes[records[i].through].seq, i), default=0)
+        self.checkpoints = Checkpoints(enabled, records, active if enabled else 0)
+
+    def turns(self) -> Iterator[tuple[str, list[Message]]]:
+        path = self.path
+        if active := self.checkpoints.active:
+            record = self.checkpoints.records[active]
+            cut = next(i + 1 for i, n in enumerate(path) if n.id == record.through)
+            notice = standing_notice([m for n in path[:cut] for m in n.payload])
+            yield record.through, [summary_message(record.summary, notice)]
+            path = path[cut:]
+        for node in path:
+            yield node.id, _replay(node, self.checkpoints.active)
+
+    def prefix(self) -> Context:
+        messages: list[Message] = []
+        active = self.checkpoints.active
+        points = {0} if active else set()
+        fork = graph.fork_point(self.state, self.leaf) if self.leaf else None
+        for nid, payload in self.turns():
+            messages.extend(payload)
+            if nid in (fork, self.leaf) and messages:
+                points.add(len(messages) - 1)
+        return Context(
+            system=self.state.system_prompt,
+            messages=messages,
+            checkpoint=active,
+            cache_points=sorted(points)[-2:],
+            payload_start=len(messages),
+        )
+
+    def request(
+        self,
+        edges: list[ReferenceEdge],
+        text: str,
+        *,
+        guard: bool = False,
+        grafts: list[GraftBlock] | None = None,
+    ) -> Context:
+        ctx = self.prefix()
+        # What the lineage last said about writing, and what is true now. Any standing notice
+        # that is not already the release is one to overrule - not only today's exact wording:
+        # payloads are frozen, so a session resumed from an older version carries whatever that
+        # version said, and comparing for equality would leave it read-only for good.
+        standing = standing_notice(ctx.messages)
+        notice = (
+            GUARD_TEXT if guard else (RELEASE_TEXT if standing and standing != RELEASE_TEXT else "")
+        )
+        ctx.grafts = (
+            [render_graft(self.state, e, self.leaf) for e in edges] if grafts is None else grafts
+        )
+        if ctx.grafts:
+            ctx.messages.append(graft_message(ctx.grafts))
+        ctx.messages.append(input_message(text, notice=notice))
+        return ctx
+
+
 def build(
     state: State,
     leaf_id: str | None,
@@ -171,33 +284,4 @@ def build(
     guard: bool = False,
     grafts: list[GraftBlock] | None = None,
 ) -> Context:
-    messages: list[Message] = []
-    points: set[int] = set()  # the two moving cache breakpoints: fork point, lineage end (§7)
-    if leaf_id is not None:
-        if state.nodes[leaf_id].status != "live":
-            raise ValueError(f"{leaf_id} is not live")
-        fork = graph.fork_point(state, leaf_id)
-        for n in graph.live_lineage(state, leaf_id):
-            messages.extend(n.payload)
-            if n.id in (fork, leaf_id):
-                points.add(len(messages) - 1)
-    # What the lineage last said about writing, and what is true now. Any standing notice
-    # that is not already the release is one to overrule - not only today's exact wording:
-    # payloads are frozen, so a session resumed from an older version carries whatever that
-    # version said, and comparing for equality would leave it read-only for good.
-    standing = standing_notice(messages)
-    notice = (
-        GUARD_TEXT if guard else (RELEASE_TEXT if standing and standing != RELEASE_TEXT else "")
-    )
-    grafts = [render_graft(state, e, leaf_id) for e in edges] if grafts is None else grafts
-    payload_start = len(messages)
-    if grafts:
-        messages.append(graft_message(grafts))
-    messages.append(input_message(text, notice=notice))
-    return Context(
-        system=state.system_prompt,
-        messages=messages,
-        cache_points=sorted(p for p in points if p >= 0),
-        grafts=grafts,
-        payload_start=payload_start,
-    )
+    return History(state, leaf_id).request(edges, text, guard=guard, grafts=grafts)

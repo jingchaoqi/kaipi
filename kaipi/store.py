@@ -10,6 +10,8 @@ from pathlib import Path
 from pydantic import BaseModel, Field, TypeAdapter
 
 from kaipi.model import (
+    Compacted,
+    CompactionChanged,
     EdgeAdded,
     Event,
     Node,
@@ -42,7 +44,9 @@ class State(BaseModel):
     edges: list[ReferenceEdge] = Field(default_factory=list)
     trunk_pin: str | None = None
     next_seq: int = 0
-    # (model, usage) per generated graft summary: real spend that belongs to no node
+    compactions: list[Compacted] = Field(default_factory=list)  # S1, S2, ... in log order
+    compaction_controls: list[CompactionChanged] = Field(default_factory=list)
+    # Graft and context summaries are billed independently of turns.
     summaries: list[tuple[str, Usage]] = Field(default_factory=list)
     titles: list[tuple[str, Usage]] = Field(default_factory=list)
 
@@ -101,6 +105,7 @@ def fold(events: list[Event]) -> State:
                 n.paths = [_git_path(p) for p in ev.paths]
                 if isinstance(ev, NodeCompleted):
                     n.context_tokens, n.dropped_thinking = ev.context_tokens, ev.dropped_thinking
+                    n.checkpoint = ev.checkpoint
                     n.completed = True
                 else:
                     n.status = "aborted"
@@ -126,6 +131,12 @@ def fold(events: list[Event]) -> State:
                 if not s.name:
                     s.name = ev.name
                 s.titles.append((ev.model, ev.usage))
+            case Compacted():
+                if ev.summary:
+                    s.compactions.append(ev)
+                s.summaries.append((ev.model, ev.usage))
+            case CompactionChanged():
+                s.compaction_controls.append(ev)
             case SummaryGenerated():
                 node = s.nodes[ev.node_id]
                 node.summary = ev.summary

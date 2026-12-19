@@ -60,6 +60,8 @@ def status(s: Session, width: int = 120) -> str:
     window = f"{ledger.fmt(burden)}/{limit // 1000}k" if limit else ledger.fmt(burden)
     if fields["context"] == "percent":
         window = f"{burden / limit:.1%}" if limit else tr("未知")
+    if limit and burden >= 0.7 * limit:
+        window = f"\033[33m{window}{RESET}"
     tokens = sum(item["tokens"] for item in data["saved"].values())
     money = sum(item["cost"] for item in data["saved"].values())
     spent = "  ".join(
@@ -166,6 +168,7 @@ COMMANDS = {
     "provider": Command("", "配置 API 提供商：地址、key、模型 id", "menu"),
     "model": Command("", "换一个模型，下一句开始生效", "menu"),
     "config": Command("", "设置：上下选择、左右修改，立即生效，Esc 返回", "menu"),
+    "compact": Command("", "压缩当前路径的上下文或恢复原文", "menu"),
     "statusline": Command("", "定制底部状态行：上下选择、左右切换选项，Esc 保存返回", "menu"),
     "new": Command("", "结束当前对话、清空显示，进入新对话；旧对话保留", "main"),
     "resume": Command(
@@ -309,7 +312,7 @@ def cmd_tree(s: Session) -> list[str]:
 def cmd_raw(s: Session) -> list[str]:
     """Exactly what the next turn would send, assembled by the same `context.build` the agent
     uses (§4), with the input you have not typed yet standing in for itself. It sends
-    nothing: the size is `ledger.estimate_tokens`, not the provider's counter, which is an
+    nothing: the size is estimated locally, not the provider's counter, which is an
     HTTP round trip on two of the four protocols. So a `leaf+summary` graft whose summary
     does not exist yet shows `(no summary available)` here and gets one when you really
     send."""
@@ -323,7 +326,7 @@ def cmd_raw(s: Session) -> list[str]:
             RESET=RESET,
         )
     )
-    total = ledger.estimate_tokens(ctx.system)
+    total = ledger.size(ctx.messages, system=ctx.system)
     for i, m in enumerate(ctx.messages):
         out.append(
             tr(
@@ -345,8 +348,7 @@ def cmd_raw(s: Session) -> list[str]:
                 body = str(b.get("text", "")) or f"({kind})"
             out.append(f"{DIM}  [{kind}]{RESET}")
             out.append(body)
-            total += ledger.estimate_tokens(body)  # every block, not just the text ones:
-        if i in ctx.cache_points:  # a test log is most of what a real turn weighs
+        if i in ctx.cache_points:
             out.append(
                 tr(
                     "{DIM}--- ↑ 缓存断点（第 {v1} 条消息末尾）---{RESET}",
@@ -495,6 +497,30 @@ def cmd_rewind(s: Session, ref: str, mode: str) -> list[str]:
     return out
 
 
+def compact_menu(s: Session) -> tuple[str, list[tuple[str, str]]]:
+    selected = s.checkpoints()
+    title = tr("上下文压缩")
+    data = s.status_data()
+    limit = f"{data['window']:,}" if data["window"] else tr("未知")
+    stats = [(tr("当前用量"), f"{data['burden']:,} / {limit} tokens")]
+    if not selected.enabled:
+        title += " · " + tr("当前路径已暂停压缩")
+        actions = [("on", tr("重新启用压缩"))]
+    elif record := selected.records.get(selected.active):
+        # Compare with the original turns even if this summary includes an earlier one.
+        path = graph.live_lineage(s.log.state, record.through)
+        saved = sum(ledger.size(n.payload) for n in path) - record.after
+        stats.append((tr("已节省约"), f"{saved:,} tokens"))
+        actions = [
+            ("", tr("再次压缩")),
+            ("undo", tr("撤销上一次压缩")),
+            ("off", tr("恢复全部原文")),
+        ]
+    else:
+        actions = [("", tr("压缩当前上下文"))]
+    return "\n".join([title, "", *columns(stats), ""]), actions
+
+
 def cmd_status(s: Session) -> list[str]:
     """A local snapshot of this session; never build a provider or make an API call."""
     from importlib.metadata import version
@@ -503,12 +529,14 @@ def cmd_status(s: Session) -> list[str]:
     r = ledger.report(st, s.pricing)
     price = s.pricing.find(spec)
     node = st.nodes.get(s.leaf or "")
-    used = node.context_tokens if node and node.completed else None
+    used = ledger.burden(st, s.leaf) if node and node.completed else None
     window = f"{price.context:,} tokens" if price and price.context else tr("未知")
     ctx = tr("尚无请求记录") if used is None else f"{used:,} tokens"
     ctx += tr(" / 窗口 {window}", window=window)
     if used is not None and price and price.context:
         ctx += f" · {used / price.context:.1%}"
+    if s.checkpoints().active:
+        ctx += " · " + tr("已压缩")
     models = {n.model for n in st.nodes.values()} | {m for m, _ in st.summaries + st.titles}
     cost_note = (
         tr("部分模型未计价") if any(s.pricing.find(m) is None for m in models) else tr("价格表估算")
@@ -538,7 +566,7 @@ def cmd_status(s: Session) -> list[str]:
         tr("\n{bold}kaipi {v1} · 状态{reset}\n", bold=BOLD, v1=version("kaipi"), reset=RESET),
         *(f"  {row}" for row in columns(rows)),
         tr(
-            "\n  {dim}上下文为当前节点最近请求记录；待嫁接内容未计入。{reset}\n",
+            "\n  {dim}上下文按当前路径统计，压缩状态变化后使用估算值，待嫁接内容未计入。{reset}\n",
             dim=DIM,
             reset=RESET,
         ),
@@ -780,6 +808,12 @@ def event(s: Session, ev: core.Event) -> tuple[str, str] | None:
             v0=s.name(n.id),
             cost=s.pricing.price(n.model).cost(n.usage),
         )
+    if ev.kind == "compacted":
+        return "ledger", tr("历史已压缩，可在 /compact 中撤销")
+    if ev.kind == "compact_failed":
+        return "ledger", tr("自动压缩未生效 · {reason}", reason=ev.text)
+    if ev.kind == "shortened":
+        return "ledger", tr("本次请求已缩短工具输出，节点保留原始记录")
     if ev.kind == "summary_failed":
         return "ledger", tr(
             "[{v0} 摘要没生成：{why}] 改按 leaf 嫁接", v0=s.name(ev.node_id), why=ev.text

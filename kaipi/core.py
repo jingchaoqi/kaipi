@@ -16,8 +16,10 @@ from typing import Any, Concatenate, ParamSpec, TypeVar
 from pydantic import BaseModel, Field
 
 from kaipi import agent, attachments, context, graph, guard, ledger, providers, summarize, titles
+from kaipi.compact import Window
 from kaipi.i18n import tr
 from kaipi.model import (
+    CompactionChanged,
     Depth,
     GraftBlock,
     Node,
@@ -35,6 +37,7 @@ from kaipi.model import (
     new_id,
 )
 from kaipi.providers import Provider
+from kaipi.settings import auto_compact
 from kaipi.store import Log, State, fold, kaipi_dir, list_sessions, sessions_dir
 
 BASE_PROMPT = """You are kaipi, a coding agent working inside the user's repository.
@@ -571,6 +574,46 @@ class Session:
             raise
         return thread
 
+    def checkpoints(self) -> context.Checkpoints:
+        with self.lock:
+            return context.History(self.log.state, self.leaf).checkpoints
+
+    def compact(
+        self, action: str = "", *, stop: threading.Event | None = None
+    ) -> context.Checkpoints:
+        """Change only the active path. Only creating a new summary calls the provider."""
+        if action == "list":
+            return self.checkpoints()
+        self.claim(stop)
+        try:
+            leaf = self.leaf
+            if not leaf:
+                raise ValueError(tr("没有可压缩的新轮次"))
+            history = context.History(self.log.state, leaf)
+            current = history.checkpoints
+            if not action:
+                if not current.enabled:
+                    raise ValueError(tr("当前路径已暂停压缩"))
+                provider = self.provider
+                model = self.billing_model(provider)
+                capacity = self.pricing.price(model).context
+                window = Window(self.log, history, provider, model, capacity, self.stopping)
+                window.generate(leaf)
+            elif action == "undo":
+                if not current.active:
+                    raise ValueError(tr("当前路径没有可撤销的压缩"))
+                self.log.append(
+                    CompactionChanged(node_id=leaf, action=action, target=current.active)
+                )
+            elif action in ("on", "off"):
+                if current.enabled != (action == "on"):
+                    self.log.append(CompactionChanged(node_id=leaf, action=action))
+            else:
+                raise ValueError(tr("未知的压缩操作"))
+            return self.checkpoints()
+        finally:
+            self.idle.set()
+
     def inspect_context(self, placeholder: str) -> context.Context:
         with self.lock:
             st, leaf, pending = self.log.state, self.leaf, list(self.pending)
@@ -640,7 +683,7 @@ class Session:
             "model": model,
             "cwd": str(self.cwd),
             "window": price.context,
-            "burden": ledger.trunk_burden(st),
+            "burden": ledger.burden(st, self.leaf),
             "cost": ledger.total_cost(st, self.pricing),
             "saved": {k: {"tokens": t, "cost": c} for k, (t, c) in saved.items()},
         }
@@ -732,14 +775,21 @@ def _run_input(
             if frozen is None and edge.depth == "leaf+summary":
                 try:
                     cheap = s.cheap
+                    model = s.billing_model(cheap)
                     summarize.ensure_summary(
-                        s.log, cheap, edge.src_id, leaf, model_spec=s.billing_model(cheap)
+                        s.log,
+                        cheap,
+                        edge.src_id,
+                        leaf,
+                        model_spec=model,
+                        window=s.pricing.price(model).context,
                     )
                 except Exception as err:  # noqa: BLE001 - a summary is optional
                     edge = edge.model_copy(update={"depth": "leaf"})
                     emit(Event("summary_failed", providers.redact(str(err)), edge.src_id))
             use.append(edge)
         provider = s.provider
+        model = s.billing_model(provider)
         nid = agent.run_turn(
             s.log,
             provider,
@@ -752,7 +802,9 @@ def _run_input(
             stop=stop,
             request=request,
             grafts=frozen,
-            model_spec=s.billing_model(provider),
+            model_spec=model,
+            window=s.pricing.price(model).context,
+            auto_compact=auto_compact(),
         )
     except (Exception, KeyboardInterrupt) as err:
         with s.lock:

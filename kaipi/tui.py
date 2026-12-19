@@ -73,6 +73,7 @@ PHASES = (
     "整理回答",
     "整理结果",
     "生成标题",
+    "压缩历史",
     "正在停止",
     "已完成",
     "已停止",
@@ -1120,7 +1121,7 @@ def loop(s: core.Session) -> None:
                     cli.clear_terminal()
                     t = Terminal(s)
                     t.replay()
-                elif name == "statusline":
+                elif name in ("statusline", "compact"):
                     t._bar_at = 0.0
             else:
                 following = t.turn(line)

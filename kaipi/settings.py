@@ -40,6 +40,10 @@ def read() -> dict[str, Any]:
         return {}
 
 
+def auto_compact() -> bool:
+    return read().get("auto_compact") is not False
+
+
 def auto_check_updates() -> bool:
     value = read().get("auto_check_updates")
     return value if isinstance(value, bool) else not bool(os.environ.get("KAIPI_NO_UPDATE_CHECK"))
