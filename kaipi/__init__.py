@@ -1,3 +1,3 @@
 """kaipi: a tiny coding agent whose sessions are DAGs and whose ledger is a first-class citizen."""
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
