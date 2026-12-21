@@ -598,16 +598,17 @@ def test_guard_detects_edits_to_already_dirty_files_without_writing_git(
         file.write_text("original")
         subprocess.run(["git", "add", "--", file.name], cwd=tmp_path, check=True)
     file.write_text("one")
-    git_dir = tmp_path / ".git"
-    index = git_dir / "index"
+    index = tmp_path / ".git" / "index"
     staged = index.read_bytes() if index.exists() else None
-    objects = set((git_dir / "objects").rglob("*"))
+    # Git maintenance can create or remove lock files while the guard runs.
+    list_objects = ["git", "cat-file", "--batch-all-objects", "--batch-check=%(objectname)"]
+    objects = subprocess.check_output(list_objects, cwd=tmp_path)
     before = guard.fingerprint(sub)
     assert before is not None and guard.fingerprint(sub) == before
     file.write_text("two")
     assert guard.fingerprint(sub) != before
     assert (index.read_bytes() if index.exists() else None) == staged
-    assert set((git_dir / "objects").rglob("*")) == objects
+    assert subprocess.check_output(list_objects, cwd=tmp_path) == objects
 
 
 def test_stopped_exploration_warns_and_preserves_user_files(
