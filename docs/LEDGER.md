@@ -107,7 +107,7 @@ costs nothing, because nothing was ever recorded for it.
 
 ## What is not in the ledger
 
-Code snapshots and rewind cost no tokens and are not reported. Dropped thinking blocks
+Workspace checks run locally and cost no tokens. Dropped thinking blocks
 (`input_transformations`) are the only non-token quantity shown, because they are the
 symptom of a prefix edit.
 

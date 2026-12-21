@@ -9,7 +9,7 @@ from typing import Literal, NamedTuple, cast, get_args
 from prompt_toolkit.formatted_text import ANSI, fragment_list_width, to_formatted_text
 
 from kaipi import context, core, graph, ledger, settings, update
-from kaipi.core import Session, rewind_paths, session_title
+from kaipi.core import Session, session_title
 from kaipi.display import columns
 from kaipi.i18n import tr
 from kaipi.model import Depth, blocks, text_of
@@ -154,13 +154,6 @@ COMMANDS = {
     ),
     "restore": Command("<节点id>", "撤销归档", target="node", requires_empty_queue=True),
     "trunk": Command("[pin <节点id>]", "显示主干，或把主干钉到某个节点", "query"),
-    "rewind": Command(
-        "[节点id] [both|code|conversation]",
-        "回退：上下键选节点，再选回退方式",
-        "picker",
-        target="node",
-        requires_empty_queue=True,
-    ),
     "status": Command("", "当前状态：模型、会话、上下文、用量与费用", "query"),
     "version": Command("", "显示当前 kaipi 版本", "query"),
     "update": Command("", "检查并安装新版，完成后接回当前会话", "menu"),
@@ -215,7 +208,7 @@ def parse_slash(line: str) -> Slash:
     spec = TUI_COMMANDS.get(name, _UNKNOWN)
     if name == "trunk" and args:
         spec = spec._replace(screen="inline", requires_empty_queue=True)
-    elif spec.screen == "picker" and len(args) > (1 if name == "rewind" else 0):
+    elif spec.screen == "picker" and args:
         spec = spec._replace(screen="inline")
     return Slash(name, args, spec, body)
 
@@ -466,35 +459,6 @@ def cmd_trunk(s: Session, ref: str | None) -> list[str]:
         out.append(tr("cursor moved to {v0}", v0=s.name(nid)))
     delta = delta_line(before, ledger.trunk_burden(s.log.state))
     return [*out, color("green", delta) + tr("  (no prefix changes)")]
-
-
-def rewind_preview(s: Session, ref: str) -> str:
-    nid = s.resolve(ref)
-    paths = rewind_paths(s.log.state, nid)
-    return tr(
-        "files a code rewind to {v0} would restore: {v1}",
-        v0=s.name(nid),
-        v1=", ".join(paths) or tr("无"),
-    )
-
-
-def cmd_rewind(s: Session, ref: str, mode: str) -> list[str]:
-    nid, done = s.rewind(ref, mode)
-    out = []
-    if mode in ("both", "code"):
-        out.append(
-            tr(
-                "restored {v0} file(s) to {v1}; previous state at refs/kaipi/undo",
-                v0=len(done),
-                v1=s.name(nid),
-            )
-        )
-    if mode in ("both", "conversation"):
-        kind = tr("ui.trunk" if nid == graph.trunk(s.log.state) else "ui.exploration")
-        out.append(
-            tr("at {v0} ({kind}); next input opens a branch here", v0=s.name(nid), kind=kind)
-        )
-    return out
 
 
 def compact_menu(s: Session) -> tuple[str, list[tuple[str, str]]]:
@@ -792,8 +756,6 @@ def verb(s: Session, cmd: Slash, *, tui: bool = False) -> list[str] | None:
             return cmd_resume(s, args[0])
         case "rename":
             return cmd_rename(s, " ".join(args))
-        case "rewind" if len(args) > 1:
-            return cmd_rewind(s, args[0], args[1])
     return None
 
 

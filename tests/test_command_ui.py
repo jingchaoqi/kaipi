@@ -53,7 +53,7 @@ def primary_screen(stream: io.StringIO) -> str:
 
 @pytest.mark.parametrize(
     "command",
-    ["compact", "config", "go", "model", "provider", "resume", "rewind", "statusline", "tree"],
+    ["compact", "config", "go", "model", "provider", "resume", "statusline", "tree"],
 )
 @pytest.mark.parametrize("cancel", ["\x1b", "\x03", "\x04"])
 def test_cancel_menu_leaves_no_conversation_output(
@@ -121,17 +121,6 @@ def test_provider_refresh_keeps_only_result(
         assert "已刷新" in restored
         assert "正在读取" not in restored and "new-model" not in restored
         assert "test-key" not in stream.getvalue()
-
-
-def test_rewind_cancel_after_preview_restores_screen_and_state(
-    session: core.Session, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    with terminal(monkeypatch) as (pipe, stream):
-        before = session.log.path.read_bytes(), session.leaf
-        pipe.send_text("\x1b")
-        assert command_ui.run(session, views.parse_slash("/rewind N1"))
-        assert "rewind" not in primary_screen(stream)
-        assert before == (session.log.path.read_bytes(), session.leaf)
 
 
 def test_settings_save_without_leaking_menu(

@@ -52,21 +52,13 @@ Commands that change the session must wait until the first process exits.
 
 ## The exploration guard
 
-Explorations are read-only by convention, not by sandbox. kaipi snapshots the working
-tree (a git tree object plus HEAD) before the turn, re-checks after every command, warns
-in the node if anything changed, and offers a one-shot revert.
+Exploration uses the same workspace as the trunk. The model receives a read-only
+instruction. In Git repositories the first change detected during an exploration
+command batch raises a `guard` event. Check `git status` and `git diff` before
+deciding what to keep. Changes can also come from another editor or process.
 
-## Rewind internals
-
-Every turn records the git tree of the working tree when it ended and the list of files it
-changed. Snapshots go through kaipi's private index under `.kaipi/`, pinned at
-`refs/kaipi/<session>/<node>`; your index, your stash and your branches are untouched.
-
-`kaipi rewind <id>` offers the same three choices as Claude Code's `/rewind`: conversation
-only (equivalent to `go`), code only, or both. A code rewind restores **only the files
-touched by turns after that node**; files the agent never changed, including your own
-manual edits elsewhere, are left alone. The pre-rewind tree is pinned at `refs/kaipi/undo`.
-A non-git directory gets no snapshots and no code rewind.
+Clients can use `session.go(id)` to move the conversation cursor. Navigation
+leaves project files alone. Use Git to save and restore code versions.
 
 ## Cache breakpoints
 
@@ -123,7 +115,7 @@ scenario from the design (two explorations from one fork, archive one, graft the
 onto the trunk), and then checks the things only a real API can answer — the ledger's four
 token counts against the API's own usage, that a second trunk turn reads the first back
 out of the cache, that sibling explorations share the fork-point prefix, that reasoning
-state survives a tool loop and a replay, and that a code rewind restores the right files.
+state survives a tool loop and a replay, and that exploration leaves files intact.
 
 The smoke script reads the key from the environment, not from `/provider`'s file, so that
 a test run can never be steered by whatever the developer happens to have configured:

@@ -175,62 +175,46 @@ def test_explore_from_trunk_leaf(repo: Path) -> None:
     assert "探索" in out.output
 
 
-def test_rewind_slash_prompt(repo: Path) -> None:
+def test_exploration_warns_once_without_prompting_or_cleaning(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tests.test_agent import FakeProvider, call, text
+
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    s = core.Session(repo, new=True)
+    root = Builder(s.log).node(None, "root")
+    s.go(root)
+    draft = repo / "draft.txt"
+    draft.write_text("manual edits")
+    s._provider = FakeProvider([call("t1", "touch trial"), call("t2", "touch trial2"), text("ok")])
+    cli.cli_turn(s, "look", explore=True)
+    assert capsys.readouterr().out.count("git status") == 1
+    assert s.dirty and graph.trunk(s.log.state) == root
+    assert draft.read_text() == "manual edits" and (repo / "trial").exists()
+    s.go(root)
+    s.pin(root)
+    assert (repo / "trial2").exists()
+
+
+def test_removed_rewind_cannot_change_files_or_cursor(repo: Path) -> None:
     r = CliRunner()
     r.invoke(cli.app, ["-c"], input="one\ntwo\n/quit\n")
     s = core.Session(repo)
-    root = [n for n in s.log.state.nodes.values() if n.parent_id is None][0].id
-    # not a git repo: `both` fails on the code half, `conversation` works
-    out = r.invoke(cli.app, ["-c"], input=f"/rewind {root[-6:]}\nconversation\n/quit\n")
-    assert out.exit_code == 0, out.output
-    assert "回退代码到 N1 将恢复这些文件：无" in out.output
-    out = r.invoke(
-        cli.app, ["-c"], input="/go\n\n/tree\n/quit\n"
-    )  # cancel the plain-mode node prompt
-    assert (
-        out.exit_code == 0 and "目标节点（回车取消）" in out.output and "主干上下文" in out.output
-    )
-    assert core.Session(repo).leaf == root
-    out = r.invoke(cli.app, ["rewind", root[-6:], "--mode", "code"])
-    assert out.exit_code != 0 and "没有代码快照" in out.output
+    assert "rewind" not in r.invoke(cli.app, ["--help"]).output
+    assert "/rewind" not in "\n".join(views.cmd_help(s))
+    assert r.invoke(cli.app, ["rewind", "N1"]).exit_code != 0
+    out = r.invoke(cli.app, ["-c"], input="/rewind N1 both\n/go\n\n/quit\n")
+    assert out.exit_code == 0 and "未知命令 /rewind" in out.output
+    assert "目标节点（回车取消）" in out.output
+    assert core.Session(repo).leaf == s.leaf
+    assert (repo / "AGENTS.md").read_text() == "Run tests with pytest."
 
 
 @pytest.mark.parametrize(
     ("keys", "target"),
     [
         ("\r", "N3"),
-        ("\x1b[A\r", "N2"),
-        ("\x1b[A\x1b[A\x1b[B\r", "N2"),
-        ("\x1b", None),
         ("\x03", None),
-    ],
-)
-def test_rewind_picker_uses_tree_order_and_cancels_without_changes(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, keys: str, target: str | None
-) -> None:
-    from prompt_toolkit.application import create_app_session
-    from prompt_toolkit.input import create_pipe_input
-    from prompt_toolkit.output import DummyOutput
-
-    from kaipi import tui
-
-    CliRunner().invoke(cli.app, ["-c"], input="one\ntwo\n/go N1\nside\n/quit\n")
-    s = core.Session(repo)
-    before = s.log.path.read_text()
-    leaf = s.leaf
-    monkeypatch.setenv("TERM", "xterm-256color")
-    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
-        pipe.send_text(keys)
-        picked = tui.pick_rewind(s)
-    assert (s.name(picked) if picked else None) == target
-    assert s.leaf == leaf and s.log.path.read_text() == before
-    assert [line for _, line in views.tree_rows(s)] == views.cmd_tree(s)[:-1]
-
-
-@pytest.mark.parametrize(
-    ("keys", "target"),
-    [
-        ("\r", "N3"),
         ("\x1b[A\r", "N2"),
         ("\x1b[D\r", "N1"),
         ("\x1b[D\x1b[C\r", "N3"),  # return to the child just left
@@ -259,6 +243,7 @@ def test_tree_navigator_directions_and_cancel(
         picked = tui.pick_node(s)
     assert (s.name(picked) if picked else None) == target
     assert s.leaf == leaf and s.log.path.read_text() == before
+    assert [line for _, line in views.tree_rows(s)] == views.cmd_tree(s)[:-1]
     compact = "\n".join(line for _, line in views.tree_rows(s, compact=True))
     assert "├─" in compact and "└─" in compact
     assert "当前" in compact and "主干" in compact
@@ -327,35 +312,6 @@ def test_navigator_filters_archived_nodes_but_static_tree_keeps_them(repo: Path)
     assert "N2" in "\n".join(views.cmd_tree(s))
 
 
-def test_rewind_without_id_selects_then_rewinds(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from prompt_toolkit.application import create_app_session
-    from prompt_toolkit.input import create_pipe_input
-    from prompt_toolkit.output import DummyOutput
-
-    from kaipi import configuration
-
-    CliRunner().invoke(cli.app, ["-c"], input="one\ntwo\n/quit\n")
-    s = core.Session(repo)
-    monkeypatch.setenv("TERM", "xterm-256color")
-    monkeypatch.delenv("KAIPI_PLAIN", raising=False)
-    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
-    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
-    monkeypatch.setattr(configuration, "prompt", lambda *args, **kwargs: "conversation")
-    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
-        pipe.send_text("\x1b[A\r")
-        assert cli.slash(s, views.parse_slash("/rewind"))
-    assert s.name(s.leaf) == "N1"
-
-
-def test_rewind_without_id_in_plain_terminal(repo: Path) -> None:
-    out = CliRunner().invoke(cli.app, ["-c"], input="one\ntwo\n/rewind\nN1\nconversation\n/quit\n")
-    assert out.exit_code == 0, out.output
-    s = core.Session(repo)
-    assert s.name(s.leaf) == "N1"
-
-
 def test_stale_pin_still_protects_the_trunk(repo: Path) -> None:
     from kaipi import graph
 
@@ -373,16 +329,6 @@ def test_stale_pin_still_protects_the_trunk(repo: Path) -> None:
     r.invoke(cli.app, ["go", root])  # leaving the heuristic trunk leaf must re-pin it
     st = core.Session(repo).log.state
     assert st.trunk_pin == graph.trunk(st) == two
-
-
-def test_rewind_both_refuses_archived_target(repo: Path) -> None:
-    r = CliRunner()
-    r.invoke(cli.app, ["-c"], input="one\ntwo\n/quit\n")
-    s = core.Session(repo)
-    two = s.leaf or ""
-    r.invoke(cli.app, ["archive", two[-6:]])
-    out = r.invoke(cli.app, ["rewind", two[-6:], "--mode", "both"])
-    assert out.exit_code != 0 and "已归档或废弃" in out.output
 
 
 def test_kaipi_dir_ignores_itself(repo: Path) -> None:
@@ -409,11 +355,9 @@ def test_read_only_commands_do_not_create_a_session(repo: Path) -> None:
     assert "主干上下文" in r.invoke(cli.app, ["tree"]).output
 
 
-def test_the_documented_uninstall_leaves_nothing_behind(
+def test_session_leaves_git_history_and_legacy_refs_untouched(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """README's uninstall recipe, run for real. If kaipi ever starts writing somewhere the
-    recipe does not clean - a new directory, a new ref namespace - this fails."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(core.Session, "_build", lambda self, model: Echo())
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
@@ -437,22 +381,19 @@ def test_the_documented_uninstall_leaves_nothing_behind(
             if ".git/" not in str(p.relative_to(tmp_path)) + "/"
         )
 
+    git("update-ref", "refs/kaipi/old/n1", "HEAD")
+    refs = git("for-each-ref", "refs/kaipi")
+    assert refs
     before = files()
     s = core.Session(tmp_path, new=True)
     for text in ("one", "two"):
         cli.run_input(s, text, lambda k, t: None)
     s.save()
-    assert (tmp_path / ".kaipi").is_dir() and git("for-each-ref", "refs/kaipi").strip()
-
-    # ---- the three steps the README documents ----
+    assert not (tmp_path / ".kaipi" / "index").exists()
+    assert git("for-each-ref", "refs/kaipi") == refs
     shutil.rmtree(tmp_path / ".kaipi")
-    for ref in git("for-each-ref", "--format=%(refname)", "refs/kaipi").split():
-        git("update-ref", "-d", ref)
-    git("gc", "--prune=now")
-
-    assert files() == before, "something kaipi wrote is not covered by the recipe"
-    assert not git("for-each-ref", "refs/kaipi").strip(), "a pinned snapshot ref survived"
-    assert not git("fsck"), "the recipe damaged the repository"
+    assert files() == before
+    assert not git("fsck")
     assert "init" in git("log", "--oneline"), "history intact"
     assert not git("status", "--porcelain"), "working tree clean"
 
@@ -638,10 +579,10 @@ def test_slash_completion_offers_commands_then_node_ids(repo: Path) -> None:
     assert offers("hello") == []
     all_names = [d.split()[0] for d, _ in offers("/")]
     assert all_names == ["/help"] + [f"/{n}" for n in views.COMMANDS if n != "help"] + ["/continue"]
-    assert offers("/canvas") == offers("/cli") == []
+    assert offers("/canvas") == offers("/cli") == offers("/rewind") == []
     assert offers("//") == [] and offers("/ ") == []
     names = [d.split()[0] for d, _ in offers("/r")]
-    assert names == ["/raw", "/restore", "/rewind", "/resume", "/rename", "/retry"]
+    assert names == ["/raw", "/restore", "/resume", "/rename", "/retry"]
     assert offers("/gr")[0][0].startswith("/graft <节点id>")
     ids = offers("/go ")
     assert ids and ids[0][0] == s.name(s.leaf) == "N1" and "first question" in ids[0][1]
@@ -656,8 +597,8 @@ def test_slash_completion_offers_commands_then_node_ids(repo: Path) -> None:
         ("/tr\x1b[B\r", "/trunk"),
         ("/tr\x1b[B\x1b[B\r", "/trunk"),
         ("/tr\t\x1b[B\r", "/trunk"),
-        ("/r\x1b[B\x1b[B\r", "/rewind"),
-        ("/r\x1b[B\x1b[B\x1b[B\r", "/resume"),
+        ("/r\x1b[B\x1b[B\r", "/resume"),
+        ("/r\x1b[B\x1b[B\x1b[B\r", "/rename"),
         ("/r\x1b[B\x1b[A\r", "/raw"),
         ("/trx\x7f\r", "/tree"),
         ("/trx\x7f\x1b[B\r", "/trunk"),

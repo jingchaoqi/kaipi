@@ -96,8 +96,9 @@ class Node(BaseModel):
     usage: Usage = Field(default_factory=Usage)  # summed over every request of the turn
     checkpoint: int | None = 0  # 0 for original history, None for shortened tool results
     context_tokens: int = 0  # context size measured by the API on the turn's last request
-    tree: str | None = None  # git tree of the working tree when the turn ended (rewind target)
-    paths: list[str] = Field(default_factory=list)  # files this turn changed on disk
+    # Read-only metadata from older session logs.
+    tree: str | None = None
+    paths: list[str] = Field(default_factory=list)
     dropped_thinking: int = 0  # thinking blocks the API dropped (prefix-binding mismatch)
     guard_dirty: bool = False  # an exploration turn that changed the working tree (§6)
     summary: str | None = None  # last generated text, kept for existing clients
@@ -153,7 +154,7 @@ class NodeAborted(_Ev):
     payload: list[Message]  # kept for display only: never assembled into a request
     usage: Usage
     grafts: list[GraftBlock] = Field(default_factory=list)
-    tree: str | None = None  # it may have written files before it was stopped
+    tree: str | None = None
     paths: list[str] = Field(default_factory=list)
     guard_dirty: bool = False
 

@@ -478,7 +478,6 @@ def test_paused_queue_blocks_navigation_but_allows_reading_trunk(
         "/graft N1",
         "/archive N1",
         "/restore N1",
-        "/rewind N1 both",
         "/resume old",
         "/trunk pin N1",
     ]

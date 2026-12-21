@@ -36,7 +36,7 @@ from kaipi import core, views
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from kaipi import cli, context, graph, guard, ledger, titles  # noqa: E402
+from kaipi import cli, context, graph, ledger, titles  # noqa: E402
 from kaipi.model import Message, NodeArchived, ReferenceEdge, Usage  # noqa: E402
 from kaipi.providers import Provider, Reply  # noqa: E402
 
@@ -326,23 +326,18 @@ def main() -> int:
     else:
         c.add(None, "turn 2 reads the cached trunk prefix", "provider does not report caching")
 
-    c.add(
-        session.log.state.nodes[n2].paths != [],
-        "the trunk turn changed files on disk",
-        ", ".join(session.log.state.nodes[n2].paths) or "(none)",
-    )
-    c.add(
-        session.log.state.nodes[n2].tree is not None,
-        "the node recorded a git snapshot for rewind",
-        str(session.log.state.nodes[n2].tree or "")[:12],
-    )
+    fixed = (root / "app.py").read_text()
+    c.add(fixed != FILES["app.py"], "the trunk turn changed app.py")
+    c.add(not git(root, "for-each-ref", "refs/kaipi"), "turns created no Git snapshot refs")
 
     # --- two explorations from the same fork point ----------------------------------------
     views.cmd_go(session, n1)
-    e1, _ = turn(session, tally, "Only look: is there any other hard-coded number in the repo?")
+    e1, dirty1 = turn(
+        session, tally, "Only look: is there any other hard-coded number in the repo?"
+    )
     fork_ctx = session.log.state.nodes[n1].context_tokens
     views.cmd_go(session, n1)
-    e2, _ = turn(
+    e2, dirty2 = turn(
         session, tally, "Only look: do the tests cover the boundary value exactly at LIMIT?"
     )
     ue2 = session.log.state.nodes[e2].usage
@@ -375,7 +370,7 @@ def main() -> int:
         views.short(graph.fork_point(session.log.state, e2) or "-"),
     )
     c.add(
-        guard.snapshot(root) == session.log.state.nodes[n2].tree,
+        not (dirty1 or dirty2) and (root / "app.py").read_text() == fixed,
         "explorations left the working tree untouched",
     )
 
@@ -458,19 +453,6 @@ def main() -> int:
         )
     else:
         c.add(None, "cost is priced from pricing.toml", "model not in pricing.toml")
-
-    # --- rewind ---------------------------------------------------------------------------
-    (root / "mine.txt").write_text("a file the agent never touched\n")
-    restored = core.rewind_code(session.log.state, root, n1)
-    c.add(
-        (root / "mine.txt").exists(),
-        "rewind leaves files the agent never touched alone",
-    )
-    c.add(
-        "app.py" in restored and (root / "app.py").read_text() == FILES["app.py"],
-        "rewinding to before the fix restores app.py",
-        ", ".join(restored),
-    )
 
     # --- summary ---------------------------------------------------------------------------
     if mock is not None:

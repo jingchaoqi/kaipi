@@ -129,9 +129,9 @@ def command_summary(command: str) -> str:
     return tr("执行命令")
 
 
-def pick_node(s: core.Session, *, rewind: bool = False) -> str | None:
-    """Browse the same tree for /tree, /go and /rewind; only Enter commits a choice."""
-    rows = views.tree_rows(s, compact=True, live_only=not rewind)
+def pick_node(s: core.Session) -> str | None:
+    """Browse live nodes for /tree and /go. Only Enter commits a choice."""
+    rows = views.tree_rows(s, compact=True, live_only=True)
     if not rows:
         print(tr("还没有可选择的节点"))
         return None
@@ -166,7 +166,7 @@ def pick_node(s: core.Session, *, rewind: bool = False) -> str | None:
     @kb.add("right")
     def child(event: Any) -> None:
         nid = ids[index]
-        children = [n for n in graph.children(st, nid, live_only=False) if n.id in ids]
+        children = graph.children(st, nid)
         if children:
             target = remembered.get(nid) or next(
                 (n.id for n in children if n.id in trunk_ids), children[-1].id
@@ -204,7 +204,6 @@ def pick_node(s: core.Session, *, rewind: bool = False) -> str | None:
         cost = s.pricing.price(n.model).cost(n.usage)
         grafts = ", ".join(s.name(g.src_id) for g in n.grafts) or tr("无")
         role = tr("主线") if n.id == trunk else tr("探索分支：下一句从此分叉")
-        action = tr("选择后预览文件并确认回退方式") if rewind else role
         return "\n".join(
             short_line(line, width)
             for line in [
@@ -212,7 +211,7 @@ def pick_node(s: core.Session, *, rewind: bool = False) -> str | None:
                 tr(
                     "{own} tokens · ${cost:.4f} · 嫁接：{grafts}", own=own, cost=cost, grafts=grafts
                 ),
-                action,
+                role,
             ]
         )
 
@@ -227,7 +226,7 @@ def pick_node(s: core.Session, *, rewind: bool = False) -> str | None:
         layout=Layout(
             HSplit(
                 [
-                    Label(tr("回退到节点") if rewind else tr("会话树 · 选择继续的位置")),
+                    Label(tr("会话树 · 选择继续的位置")),
                     Window(
                         control,
                         height=Dimension(max=menus.MAX_ROWS),
@@ -238,7 +237,7 @@ def pick_node(s: core.Session, *, rewind: bool = False) -> str | None:
                     Label(details),
                     Label(
                         tr("↑↓ 浏览 · ←父节点 →子节点 · Enter ")
-                        + (tr("选择") if rewind else tr("从此继续"))
+                        + tr("从此继续")
                         + tr(" · Esc 取消")
                     ),
                 ]
@@ -253,10 +252,6 @@ def pick_node(s: core.Session, *, rewind: bool = False) -> str | None:
         return app.run()
     except (EOFError, KeyboardInterrupt):
         return None
-
-
-def pick_rewind(s: core.Session) -> str | None:
-    return pick_node(s, rewind=True)
 
 
 def pick_session(s: core.Session) -> str | None:
@@ -986,11 +981,8 @@ class Terminal:
             if isinstance(err, agent.Failed):
                 cli.after_failure(self.s, err, emit=self.write)
                 outcome["reported"] = True
-            elif (
-                isinstance(err, agent.Interrupted)
-                and not self.s.log.state.nodes[err.node_id].guard_dirty
-            ):
-                cli.after_interrupt(self.s, err, emit=self.write)
+            elif isinstance(err, agent.Interrupted):
+                cli.after_interrupt(self.s, emit=self.write)
                 outcome["reported"] = True
 
         async def redraw(app: Application[str]) -> None:
@@ -1021,7 +1013,7 @@ class Terminal:
                 app.invalidate()
                 if finished and (
                     ("err" in outcome and not outcome.get("reported"))
-                    or ("ok" in outcome and (self.pending or outcome["ok"][1]))
+                    or ("ok" in outcome and self.pending)
                 ):
                     app.exit(result="")
 
@@ -1040,19 +1032,8 @@ class Terminal:
                 finish()
             self.drain_output()
             self._output = None
-        if "err" in outcome:
-            err = outcome["err"]
-            if isinstance(err, agent.Interrupted):
-                if not outcome.get("reported"):
-                    cli.after_interrupt(self.s, err)
-                return line
-            if isinstance(err, agent.Failed):
-                if not outcome.get("reported"):
-                    cli.after_failure(self.s, err)
-                return line
-            raise err
-        nid, dirty = outcome["ok"]
-        cli.after_turn(self.s, nid, dirty)
+        if "err" in outcome and not outcome.get("reported"):
+            raise outcome["err"]
         return line
 
 

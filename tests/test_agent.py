@@ -223,25 +223,6 @@ def test_max_steps_and_refusal(log: Log, tmp_path: Path) -> None:
     assert ("stop", "refusal") in seen
 
 
-def test_snapshots_work_without_a_configured_git_identity(
-    log: Log, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """`git commit-tree` refuses to run where no user.email is set, which would leave every
-    snapshot unpinned and rewind broken. kaipi signs its own snapshots."""
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "nonexistent"))
-    monkeypatch.setenv("GIT_CONFIG_SYSTEM", str(tmp_path / "nonexistent"))
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
-    (tmp_path / "a.txt").write_text("one")
-
-    tree = guard.snapshot(tmp_path)
-    assert tree
-    guard.keep(tmp_path, "s/n", tree)
-    pinned = subprocess.run(
-        ["git", "rev-parse", "--verify", "-q", "refs/kaipi/s/n"], cwd=tmp_path, capture_output=True
-    )
-    assert pinned.returncode == 0, "the snapshot was not pinned, so gc could prune it"
-
-
 def test_a_stop_prevents_the_commands_of_the_reply_it_arrived_during(
     log: Log, tmp_path: Path
 ) -> None:
@@ -477,9 +458,9 @@ def test_guard_warns_when_exploration_dirties_tree(log: Log, tmp_path: Path) -> 
     node = log.state.nodes[nid]
     assert guard.WARNING in str(node.payload)  # the model is told, in the turn itself
     assert node.guard_dirty  # and the fact is recorded, so no caller has to grep for it
-    assert log.state.nodes[nid].paths == ["new.txt"]  # recorded even on an exploration
-    guard.reset(tmp_path)
-    assert not (tmp_path / "new.txt").exists()
+    assert (tmp_path / "new.txt").read_text() == "x\n"
+    assert not (tmp_path / ".kaipi/index").exists()
+    assert not subprocess.check_output(["git", "for-each-ref", "refs/kaipi"], cwd=tmp_path)
 
 
 def test_guard_silent_on_trunk(log: Log, tmp_path: Path) -> None:
@@ -583,63 +564,6 @@ def test_anthropic_request_shape() -> None:
     assert body["tools"] == [{"type": "bash_20250124", "name": "bash"}]
 
 
-def test_rewind_restores_only_agent_touched_files(log: Log, tmp_path: Path) -> None:
-
-    _git_repo(tmp_path)
-    (tmp_path / "mine.txt").write_text("user v1")
-    p = FakeProvider(
-        [
-            call("t1", "printf one > a.txt"),
-            text("made a"),
-            call("t2", "printf two > a.txt; mkdir -p sub; printf c > sub/c.txt"),
-            text("changed a, made c"),
-        ]
-    )
-    n1 = agent.run_turn(log, p, None, [], "make a", exploration=False, cwd=tmp_path)
-    (tmp_path / "mine.txt").write_text("user v2")  # a manual edit between turns
-    n2 = agent.run_turn(log, p, n1, [], "change", exploration=False, cwd=tmp_path)
-    st = log.state
-    assert st.nodes[n1].paths == ["a.txt"] and st.nodes[n1].tree
-    assert st.nodes[n2].paths == ["a.txt", "sub/c.txt"]
-    assert core.rewind_paths(st, n1) == ["a.txt", "sub/c.txt"]
-    assert core.rewind_paths(st, n2) == []
-    restored = core.rewind_code(st, tmp_path, n1)
-    assert restored == ["a.txt", "sub/c.txt"]
-    assert (tmp_path / "a.txt").read_text() == "one"
-    assert not (tmp_path / "sub" / "c.txt").exists()
-    assert (tmp_path / "mine.txt").read_text() == "user v2"  # never touched by the agent
-
-    def ref(name: str) -> int:
-        return subprocess.run(
-            ["git", "rev-parse", "--verify", "-q", name], cwd=tmp_path, capture_output=True
-        ).returncode
-
-    assert ref("refs/kaipi/undo") == 0  # pre-rewind state pinned for an undo
-    assert ref(f"refs/kaipi/s/{n1}") == 0  # every node tree survives git gc (per session)
-    assert (tmp_path / ".kaipi" / "index").exists()  # kaipi's private index, not the user's
-
-
-def test_rewind_literal_git_paths_survive_reload(log: Log, tmp_path: Path) -> None:
-    _git_repo(tmp_path)
-    path = tmp_path / "计划 [1].md"
-    path.write_text("before")
-    extra = tmp_path / '新增\n"备注".txt'
-    p = FakeProvider(
-        [
-            text("ready"),
-            call("t1", f"echo after > '{path.name}'; touch '{extra.name}'"),
-            text("done"),
-        ]
-    )
-    target = agent.run_turn(log, p, None, [], "one", exploration=False, cwd=tmp_path)
-    agent.run_turn(log, p, target, [], "two", exploration=False, cwd=tmp_path)
-    assert extra.exists() and path.read_text() != "before"
-    st = Log(log.path).state
-    assert core.rewind_paths(st, target) == sorted([path.name, extra.name])
-    core.rewind_code(st, tmp_path, target)
-    assert path.read_text() == "before" and not extra.exists()
-
-
 def test_guard_notices_a_commit_on_an_exploration(log: Log, tmp_path: Path) -> None:
     _git_repo(tmp_path)
     seen: list[str] = []
@@ -662,26 +586,60 @@ def test_guard_notices_a_commit_on_an_exploration(log: Log, tmp_path: Path) -> N
     assert "guard" in seen  # the tree is identical, but HEAD moved
 
 
-def test_rewind_from_a_subdirectory_restores_at_the_repo_root(log: Log, tmp_path: Path) -> None:
-
+@pytest.mark.parametrize("tracked", [True, False])
+def test_guard_detects_edits_to_already_dirty_files_without_writing_git(
+    tmp_path: Path, tracked: bool
+) -> None:
     _git_repo(tmp_path)
     sub = tmp_path / "sub"
     sub.mkdir()
-    (sub / "f.txt").write_text("v0")
-    p = FakeProvider(
-        [call("t1", "printf v1 > f.txt"), text("a"), call("t2", "printf v2 > f.txt"), text("b")]
-    )
-    n1 = agent.run_turn(log, p, None, [], "one", exploration=False, cwd=sub)
-    n2 = agent.run_turn(log, p, n1, [], "two", exploration=False, cwd=sub)
-    assert log.state.nodes[n2].paths == ["sub/f.txt"]  # repo-root relative
-    core.rewind_code(log.state, sub, n1)
-    assert (sub / "f.txt").read_text() == "v1"
-    assert not (sub / "sub").exists()  # no stray sub/sub/f.txt
+    file = tmp_path / '计划 [1]\n"notes".txt'
+    if tracked:
+        file.write_text("original")
+        subprocess.run(["git", "add", "--", file.name], cwd=tmp_path, check=True)
+    file.write_text("one")
+    git_dir = tmp_path / ".git"
+    index = git_dir / "index"
+    staged = index.read_bytes() if index.exists() else None
+    objects = set((git_dir / "objects").rglob("*"))
+    before = guard.fingerprint(sub)
+    assert before is not None and guard.fingerprint(sub) == before
+    file.write_text("two")
+    assert guard.fingerprint(sub) != before
+    assert (index.read_bytes() if index.exists() else None) == staged
+    assert set((git_dir / "objects").rglob("*")) == objects
 
 
-def test_restore_refuses_a_missing_snapshot(tmp_path: Path) -> None:
+def test_stopped_exploration_warns_and_preserves_user_files(
+    log: Log, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     _git_repo(tmp_path)
-    (tmp_path / "keep.txt").write_text("k")
-    with pytest.raises(ValueError):
-        guard.restore(tmp_path, "0" * 40, ["keep.txt"])
-    assert (tmp_path / "keep.txt").exists()
+    user = tmp_path / "mine.txt"
+    user.write_text("staged")
+    subprocess.run(["git", "add", "mine.txt"], cwd=tmp_path, check=True)
+    user.write_text("unstaged")
+    draft = tmp_path / "draft.txt"
+    draft.write_text("draft")
+
+    def interrupt(*args: object, **kwargs: object) -> str:
+        (tmp_path / "trial.txt").write_text("trial")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(agent, "run_bash", interrupt)
+    seen: list[str] = []
+    with pytest.raises(agent.Interrupted) as exc:
+        agent.run_turn(
+            log,
+            FakeProvider([call("t1", "experiment")]),
+            None,
+            [],
+            "check",
+            exploration=True,
+            cwd=tmp_path,
+            hook=lambda k, t: seen.append(k),
+        )
+    node = Log(log.path).state.nodes[exc.value.node_id]
+    assert node.status == "aborted" and node.guard_dirty and seen.count("guard") == 1
+    assert user.read_text() == "unstaged" and draft.read_text() == "draft"
+    assert (tmp_path / "trial.txt").read_text() == "trial"
+    assert not subprocess.check_output(["git", "for-each-ref", "refs/kaipi"], cwd=tmp_path)

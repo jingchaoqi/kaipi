@@ -219,10 +219,6 @@
     "zh": "{RED}已停止。这一轮作废，不会进入之后的上下文；花掉的 token 已记账。{RESET}",
     "en": "{RED}Stopped. This turn is excluded from future context; tokens used have been recorded.{RESET}"
   },
-  "被停掉的探索改动了工作树，回滚吗（git checkout -- . && git clean -fd）?": {
-    "zh": "被停掉的探索改动了工作树，回滚吗（git checkout -- . && git clean -fd）?",
-    "en": "The stopped exploration changed the working tree. Revert (git checkout -- . && git clean -fd)?"
-  },
   "{DIM}下一句会从 {v1} 重新长出一个兄弟节点{RESET}": {
     "zh": "{DIM}下一句会从 {v1} 重新长出一个兄弟节点{RESET}",
     "en": "{DIM}Your next message branches from {v1}{RESET}"
@@ -282,14 +278,6 @@
   "显示主干，或把主干钉到某个节点": {
     "zh": "显示主干，或把主干钉到某个节点",
     "en": "Show the trunk, or pin it to a node"
-  },
-  "[节点id] [both|code|conversation]": {
-    "zh": "[节点id] [both|code|conversation]",
-    "en": "[node-id] [both|code|conversation]"
-  },
-  "回退：上下键选节点，再选回退方式": {
-    "zh": "回退：上下键选节点，再选回退方式",
-    "en": "Rewind: select a node with arrows, then choose what to restore"
   },
   "当前状态：模型、会话、上下文、用量与费用": {
     "zh": "当前状态：模型、会话、上下文、用量与费用",
@@ -403,10 +391,6 @@
     "zh": "目标节点（回车取消）",
     "en": "Target node (Enter to cancel)"
   },
-  "还没有可回退的节点": {
-    "zh": "还没有可回退的节点",
-    "en": "No nodes to rewind to yet"
-  },
   "{BOLD}👋 第一次用 kaipi，先花一分钟配两件事。{RESET}": {
     "zh": "{BOLD}👋 第一次用 kaipi，先花一分钟配两件事。{RESET}",
     "en": "{BOLD}👋 Let's set up kaipi.{RESET}"
@@ -475,17 +459,9 @@
     "zh": "探索分支：下一句从此分叉",
     "en": "Exploration: branch from here"
   },
-  "选择后预览文件并确认回退方式": {
-    "zh": "选择后预览文件并确认回退方式",
-    "en": "Preview files and choose what to restore"
-  },
   "{own} tokens · ${cost:.4f} · 嫁接：{grafts}": {
     "zh": "{own} tokens · ${cost:.4f} · 嫁接：{grafts}",
     "en": "{own} tokens · ${cost:.4f} · grafts: {grafts}"
-  },
-  "回退到节点": {
-    "zh": "回退到节点",
-    "en": "Rewind to a node"
   },
   "会话树 · 选择继续的位置": {
     "zh": "会话树 · 选择继续的位置",
@@ -494,10 +470,6 @@
   "↑↓ 浏览 · ←父节点 →子节点 · Enter ": {
     "zh": "↑↓ 浏览 · ←父节点 →子节点 · Enter ",
     "en": "↑↓ browse · ← parent → child · Enter "
-  },
-  "选择": {
-    "zh": "选择",
-    "en": "select"
   },
   "从此继续": {
     "zh": "从此继续",
@@ -967,26 +939,6 @@
     "zh": "  （缓存前缀未改变）",
     "en": "  (no prefix changes)"
   },
-  "{v0} has no snapshot (not a git repo?)": {
-    "zh": "{v0} 没有代码快照（可能不是 Git 仓库）",
-    "en": "{v0} has no snapshot (not a git repo?)"
-  },
-  "files a code rewind to {v0} would restore: {v1}": {
-    "zh": "回退代码到 {v0} 将恢复这些文件：{v1}",
-    "en": "files a code rewind to {v0} would restore: {v1}"
-  },
-  "mode must be both | code | conversation": {
-    "zh": "回退方式必须是 both | code | conversation",
-    "en": "mode must be both | code | conversation"
-  },
-  "{v0} is not live; restore it or rewind code only": {
-    "zh": "{v0} 已归档或废弃，请先恢复或只回退代码",
-    "en": "{v0} is not live; restore it or rewind code only"
-  },
-  "restored {v0} file(s) to {v1}; previous state at refs/kaipi/undo": {
-    "zh": "已将 {v0} 个文件恢复到 {v1}；回退前的状态保存在 refs/kaipi/undo",
-    "en": "restored {v0} file(s) to {v1}; previous state at refs/kaipi/undo"
-  },
   "{BOLD}session {v1}  started on {v2}{RESET}": {
     "zh": "{BOLD}会话 {v1}  初始模型 {v2}{RESET}",
     "en": "{BOLD}session {v1}  started on {v2}{RESET}"
@@ -1015,25 +967,13 @@
     "zh": "{RED}API 丢弃的思考块（前缀改变）：{dropped}{RESET}",
     "en": "{RED}thinking blocks dropped by the API (prefix edits): {dropped}{RESET}"
   },
-  "{RED}exploration branch dirtied the working tree{RESET}": {
-    "zh": "{RED}探索分支改动了工作树{RESET}",
-    "en": "{RED}exploration branch dirtied the working tree{RESET}"
+  "{RED}探索期间检测到工作区变化，请检查 git status。{RESET}": {
+    "zh": "{RED}探索期间检测到工作区变化，请检查 git status。{RESET}",
+    "en": "{RED}Workspace changed during exploration. Check git status.{RESET}"
   },
   "[{v0} {kind}] ${cost:.4f}  cache read {v3}/{v4}  {v5}": {
     "zh": "[{v0} {kind}] ${cost:.4f}  缓存读取 {v3}/{v4}  {v5}",
     "en": "[{v0} {kind}] ${cost:.4f}  cache read {v3}/{v4}  {v5}"
-  },
-  "revert working tree (git checkout -- . && git clean -fd)?": {
-    "zh": "回滚工作树（git checkout -- . && git clean -fd）？",
-    "en": "revert working tree (git checkout -- . && git clean -fd)?"
-  },
-  "pin trunk to {v0} instead?": {
-    "zh": "改将 {v0} 固定为主干？",
-    "en": "pin trunk to {v0} instead?"
-  },
-  "rewind [both|code|conversation|cancel]": {
-    "zh": "回退方式 [both|code|conversation|cancel]",
-    "en": "rewind [both|code|conversation|cancel]"
   },
   "{RED}unknown command /{name}{RESET}": {
     "zh": "{RED}未知命令 /{name}{RESET}",
@@ -1202,10 +1142,6 @@
   "print the exact context the next turn would send, grafts included.": {
     "zh": "打印下一轮即将发送的上下文，包含嫁接内容。",
     "en": "Print the next context, including grafts."
-  },
-  "rewind code and/or conversation to a node; only agent-touched files are restored.": {
-    "zh": "回退代码或会话；仅恢复 agent 改动过的文件。",
-    "en": "Rewind code and/or conversation; only agent-touched files are restored."
   },
   "show the trunk; `kaipi trunk pin <id>` re-pins it.": {
     "zh": "显示主干；kaipi trunk pin <id> 将主干固定到节点。",

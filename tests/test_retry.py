@@ -194,7 +194,7 @@ def test_retry_hints_and_plain_command(tmp_path: Path, capsys: pytest.CaptureFix
     capsys.readouterr()
     cli.after_failure(s, agent.Failed("offline"))
     assert "/retry" in capsys.readouterr().out
-    cli.after_interrupt(s, agent.Interrupted(s.leaf or "", s.log.state.nodes[s.leaf or ""].usage))
+    cli.after_interrupt(s)
     assert "/retry" in capsys.readouterr().out
     with pytest.raises(ValueError, match="不带参数"):
         cli.slash(s, views.parse_slash("/retry N1"))

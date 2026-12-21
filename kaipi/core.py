@@ -397,23 +397,6 @@ class Session:
         return nid
 
     @idle_operation
-    def rewind(self, ref: str, mode: str) -> tuple[str, list[str]]:
-        nid = self.resolve(ref)
-        if mode not in ("both", "code", "conversation"):
-            raise ValueError(tr("mode must be both | code | conversation"))
-        if mode != "code" and self.log.state.nodes[nid].status != "live":
-            raise ValueError(
-                tr("{v0} is not live; restore it or rewind code only", v0=self.name(nid))
-            )
-        if mode != "code":
-            self._validate_pending(nid)
-        paths = rewind_code(self.log.state, self.cwd, nid) if mode != "conversation" else []
-        if mode != "code":
-            self.go(nid)
-        self.dirty = False
-        return nid, paths
-
-    @idle_operation
     def new(self) -> None:
         previous = self.log
         self._switch(self._start(previous.state.app_instructions).path)
@@ -448,11 +431,6 @@ class Session:
             context.render_graft(self.log.state, edge, self.leaf)
         self.pending = resolved
         self.save()
-
-    @idle_operation
-    def reset(self) -> None:
-        guard.reset(self.cwd)
-        self.dirty = False
 
     @idle_operation
     def refresh_configuration(self) -> None:
@@ -710,27 +688,6 @@ def session_title(st: State) -> str:
     return first.splitlines()[0][:40] if first else tr("(空对话)")
 
 
-def rewind_paths(state: State, node_id: str) -> list[str]:
-    """Files touched by every turn after node_id: the only files a code rewind restores."""
-    seq = state.nodes[node_id].seq
-    return sorted({p for n in state.nodes.values() if n.seq > seq for p in n.paths})
-
-
-def rewind_code(state: State, cwd: Path, node_id: str) -> list[str]:
-    """Restore the agent-touched files to their state when node_id ended (Claude-Code-style:
-    files the agent never touched are left alone). The pre-rewind tree is pinned at
-    refs/kaipi/undo so the step itself can be undone with git."""
-    n = state.nodes[node_id]
-    if not n.tree:
-        raise ValueError(tr("{v0} has no snapshot (not a git repo?)", v0=state.label(node_id)))
-    paths = rewind_paths(state, node_id)
-    cur = guard.snapshot(cwd)
-    if cur:
-        guard.keep(cwd, "undo", cur)
-    guard.restore(cwd, n.tree, paths)
-    return paths
-
-
 def _run_input(
     s: Session,
     text: str,
@@ -817,11 +774,7 @@ def _run_input(
                 )
                 dead = s.log.state.nodes[nid]
             if dead.status != "aborted":
-                s.log.append(
-                    NodeAborted(
-                        id=dead.id, payload=[request.input], usage=Usage(), guard_dirty=s.dirty
-                    )
-                )
+                s.log.append(NodeAborted(id=dead.id, payload=[request.input], usage=Usage()))
                 dead = s.log.state.nodes[dead.id]
             s.leaf, s.pending, s.dirty = dead.parent_id, list(request.edges), dead.guard_dirty
         emit(

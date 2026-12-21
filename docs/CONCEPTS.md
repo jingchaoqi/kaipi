@@ -159,8 +159,9 @@ There is no branch object. A branch is the path from a root to a leaf. The trunk
 pinned leaf; without a pin it is the deepest live leaf, most recently created on ties.
 The user can re-pin at any time.
 
-The trunk is the only path allowed to write to disk. Every other path is an
-exploration whose invariant is: **the git working tree is identical on entry and exit**.
+Only the trunk may request edits. Explorations carry a read-only instruction.
+All paths share the same working directory. Moving the cursor or pinning a trunk
+leaves project files in place. See §8 for how kaipi detects unexpected changes.
 
 **The trunk only receives explicit grafts.** Abandoning a branch injects
 nothing into the trunk. If a branch produced something worth keeping, graft its leaf.
@@ -244,7 +245,7 @@ Compacting calls `Session.compact()` to summarize the current live path through 
 A `compacted` event records the scope node, the last whole turn covered, the summary,
 its model and usage, and local before/after estimates. Successful summaries get stable
 session numbers S1, S2, … in log order. They consume no node number. The original
-payloads, attachments, grafts, edges, code snapshots, cursor and replay remain intact.
+payloads, attachments, grafts, edges, cursor and replay remain intact.
 The summary itself is lossy. Restoring history reads the original messages from the log.
 
 A summary applies only to its scope node and descendants. For example, compacting
@@ -298,7 +299,7 @@ leaf-only fallback.
    on id strings).
 3. A completed node's payload is frozen; grafts are snapshots.
 4. The trunk only receives explicit grafts.
-5. Explorations do not change the disk.
+5. Explorations request read-only work and report detected workspace changes.
 6. The log, live lineage, reference edges and applicable summary events determine context.
 7. An aborted turn is billed and never re-read: its tokens are in the ledger, its payload
    is in no future request, and the cursor sits on its parent.
@@ -310,7 +311,7 @@ leaf-only fallback.
 | Archiving a mid-lineage node: who becomes the children's parent? | Not allowed. Archive is always a whole subtree. | Archiving keeps every remaining live lineage intact. `ledger.cache_color` still *computes* red/green rather than assuming green. |
 | Fork point when the first sibling is created | Computed from the graph as it is when the request is sent | The first exploration pays one cache write; later siblings share from the fork. |
 | Interrupted turn | Tombstone on fold | No partial payloads. |
-| Exploration dirtied the tree and the user re-pins it as trunk | Allowed with a warning | §6 of the prompt says so; the ledger does not intervene. |
+| Working tree changes during exploration | Warn once and leave files in place | A user or another process may be editing the same workspace. |
 | Graft depth `branch` with the source on the current lineage | Rejected | Nothing to graft. |
 
 ## 7. Core and CLI
@@ -344,8 +345,8 @@ callbacks must return promptly and must not wait for another session operation.
 Pending grafts are consumed only after a successful turn; summary preparation, provider
 failure and interruption keep the original selections. All graft entry points resolve
 canonical IDs and apply the same domain validation before saving. Cursor moves and
-archive/restore validate pending grafts against the destination before changing events or
-restoring code; a conflicting selection stays untouched. Core snapshots capture
+archive/restore validate pending grafts against the destination before writing any events.
+A conflicting selection stays untouched. Core snapshots capture
 the log version, cursor and execution flags together; formatting and model calls run
 outside the lock. The CLI reads status figures from Core.
 
@@ -521,7 +522,7 @@ Settings recalculate the layout immediately when the interface language changes.
 
 Interactive slash commands do not echo into the conversation. Query commands (`/help`,
 `/status`, `/version`, `/ledger`, `/raw`, and bare `/trunk`) use a scrollable temporary
-screen, closed with Esc/Ctrl-C. Menus, configuration prompts and rewind previews also
+screen, closed with Esc/Ctrl-C. Menus and configuration prompts also
 use the terminal's alternate screen: returning or cancelling restores the conversation
 and its scrollback, with no command or prompt residue. Successful actions retain only a
 compact result; errors remain visible, and `/inspect-context` keeps the exported path.
@@ -542,11 +543,6 @@ scrolling viewport of at most ten rows. Historical destinations are labelled as
 explorations; choosing one moves the conversation cursor, leaving files as they are.
 `kaipi tree` prints a static tree. In plain terminal mode `/tree` prints the tree and
 `/go` without arguments prints it and asks for a target.
-
-`/rewind` uses the same navigator, including non-live nodes for code-only rewinds.
-Enter selects a target followed by the existing file preview and rewind-mode prompt;
-it does not jump immediately. Explicit arguments still work. Plain terminals print
-the tree and ask for a node instead. An empty session has no selectable target.
 
 While a CLI session is open, `.kaipi/lock.json` identifies the running process.
 Other CLI processes in the same directory can still run read-only commands.
@@ -713,28 +709,19 @@ leaving the trunk leaf with `go` pins it (even if a stale pin points elsewhere);
 a pinned leaf moves the pin to the new node. `/explore` opens an exploration from the
 trunk leaf itself by pinning first.
 
-## 8. Code checkpoints and rewind
+## 8. Exploration checks
 
-Every turn snapshots the working tree before and after it runs (a git tree object written
-through kaipi's private index, so the user's index, stash and branches are untouched).
-The node records the tree at the end of the turn and the list of paths the turn changed.
-Trees are pinned under `refs/kaipi/<node id>` so `git gc` keeps them.
+In a Git repository, Core compares HEAD, Git status and the contents of changed and
+untracked files before and after each exploration tool batch, including interruptions.
+It skips ignored files and the local `.kaipi/` directory. The first detected change
+emits a `guard` event and sets `guard_dirty` on the node. If the turn continues,
+the model also receives a read-only reminder. This check cannot prevent writes
+or identify who made a change. Outside Git only the read-only instruction applies.
 
-`rewind <node>` offers the three choices Claude Code offers: conversation only (the same
-as `go`), code only, or both. A code rewind restores **only the files touched by turns
-after that node** to their content at that node; it never touches files the agent did not
-change, so manual edits elsewhere survive. A manual edit to a file the agent also changed
-is overwritten (file-level, not hunk-level). The pre-rewind tree is pinned at
-`refs/kaipi/undo`.
-
-The exploration guard uses the same snapshot plus HEAD: dirty means the tree hash or
-the commit HEAD points at changed, so a `git commit` on an exploration is caught too.
-Paths are repo-root relative whatever subdirectory kaipi runs in. Replaying the log
-decodes Git's quoted paths for both completed and interrupted turns. Rewind uses
-literal filenames and includes both ends of a rename. A missing snapshot
-object makes `rewind` refuse rather than delete. Non-git directories get no snapshots and
-no code rewind. `rewind` in `both` or `conversation` mode requires a live target; `code`
-mode also accepts archived nodes.
+Core never cleans the working tree or restores project files during navigation,
+interruption or exploration checks. New turns create no Git snapshots or private
+index. Older logs retain their `tree` and `paths` metadata. Existing `refs/kaipi/`
+and private indexes are left untouched.
 
 ## 9. Cache breakpoints
 

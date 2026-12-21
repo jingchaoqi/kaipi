@@ -282,7 +282,6 @@ def test_cursor_operations_save_once_and_queries_do_not(
         lambda: s.set_status(side, restore=False),
         lambda: s.set_status(side, restore=True),
         lambda: s.pin(root),
-        lambda: s.rewind(root, "conversation"),
         s.new,
         lambda: s.resume(previous),
     ):
@@ -480,7 +479,7 @@ def test_failed_cursor_save_does_not_reactivate_an_archived_leaf(
     assert s.leaf is None and core.Session(tmp_path).leaf is None
 
 
-@pytest.mark.parametrize("operation", ["go", "pin", "stage", "new", "resume", "rewind"])
+@pytest.mark.parametrize("operation", ["go", "pin", "stage", "new", "resume"])
 @pytest.mark.parametrize("error", [KeyboardInterrupt, OSError])
 @pytest.mark.parametrize("committed", [False, True])
 def test_interrupted_cursor_commit_matches_disk(
@@ -515,7 +514,6 @@ def test_interrupted_cursor_commit_matches_disk(
         "stage": lambda: s.stage([ReferenceEdge(src_id=side, dst_id="", depth="leaf")]),
         "new": s.new,
         "resume": lambda: s.resume(other),
-        "rewind": lambda: s.rewind(side, "conversation"),
     }
     with pytest.raises(error, match="interrupted commit"):
         actions[operation]()
@@ -525,9 +523,9 @@ def test_interrupted_cursor_commit_matches_disk(
     assert not list(s.cursor_path.parent.glob(".cursor-*"))
 
 
-@pytest.mark.parametrize("operation", ["go", "pin", "rewind", "archive", "restore"])
+@pytest.mark.parametrize("operation", ["go", "pin", "archive", "restore"])
 def test_navigation_refuses_graft_conflicts_before_any_side_effect(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
+    tmp_path: Path, operation: str
 ) -> None:
     s = core.Session(tmp_path, new=True)
     b = Builder(s.log)
@@ -540,18 +538,14 @@ def test_navigation_refuses_graft_conflicts_before_any_side_effect(
     s._provider = s._cheap = Echo()
     s.graft(side, "leaf", [])
     before = s.log.path.read_bytes(), s.cursor_path.read_bytes(), s.leaf, list(s.pending)
-    rewind_code = Mock(side_effect=AssertionError("must validate before restoring code"))
-    monkeypatch.setattr(core, "rewind_code", rewind_code)
     actions: dict[str, Callable[[], object]] = {
         "go": lambda: s.go(side),
         "pin": lambda: s.pin(side),
-        "rewind": lambda: s.rewind(side, "both"),
         "archive": lambda: s.set_status(root, restore=False),
         "restore": lambda: s.set_status(side, restore=True),
     }
     with pytest.raises(ValueError, match="already in this lineage"):
         actions[operation]()
     assert (s.log.path.read_bytes(), s.cursor_path.read_bytes(), s.leaf, s.pending) == before
-    rewind_code.assert_not_called()
     core.run_input(s, "continue")
     assert not s.pending and s.log.state.nodes[s.leaf or ""].grafts[0].src_id == side

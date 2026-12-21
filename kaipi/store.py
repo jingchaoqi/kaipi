@@ -156,9 +156,10 @@ def fold(events: list[Event]) -> State:
 
 
 def dumps(ev: Event) -> str:
-    return json.dumps(
-        _event_adapter.dump_python(ev, mode="json"), sort_keys=True, ensure_ascii=False
-    )
+    # Keep explicit legacy snapshot metadata when round-tripping old events.
+    omit = {"tree", "paths"} - ev.model_fields_set
+    data = _event_adapter.dump_python(ev, mode="json", exclude=omit)
+    return json.dumps(data, sort_keys=True, ensure_ascii=False)
 
 
 def loads(line: str) -> Event:
@@ -186,7 +187,7 @@ class Log:
 
 
 def kaipi_dir(cwd: Path) -> Path:
-    """`.kaipi/` holds session logs, the cursor and the snapshot index. It ignores itself, so
+    """`.kaipi/` holds session logs and the cursor. It ignores itself, so
     a kaipi session never shows up as untracked noise in the user's `git status`."""
     d = cwd / ".kaipi"
     if not d.exists():

@@ -1,4 +1,4 @@
-"""CLI (§8): sub-commands and the same verbs as slash commands inside the interactive loop."""
+"""CLI (§7): sub-commands and the same verbs as slash commands inside the interactive loop."""
 
 from __future__ import annotations
 
@@ -150,7 +150,7 @@ def print_hook(kind: str, t: str, *, emit: Callable[[str], None] = typer.echo) -
     elif kind == "out":
         emit(preview(t))
     elif kind == "guard":
-        emit(tr("{RED}exploration branch dirtied the working tree{RESET}", RED=RED, RESET=RESET))
+        emit(tr("{RED}探索期间检测到工作区变化，请检查 git status。{RESET}", RED=RED, RESET=RESET))
     elif kind == "stop":
         emit(f"{RED}stopped: {t}{RESET}")
     elif kind == "wait":
@@ -247,11 +247,7 @@ def after_failure(
     retry_hint(s, emit=emit)
 
 
-def after_interrupt(
-    s: core.Session, stopped: agent.Interrupted, *, emit: Callable[[str], None] = typer.echo
-) -> None:
-    """What the terminal says and asks once a turn has been stopped. Asked after the turn,
-    on the main thread, so it never collides with a prompt that is still up."""
+def after_interrupt(s: core.Session, *, emit: Callable[[str], None] = typer.echo) -> None:
     emit(
         tr(
             "{RED}已停止。这一轮作废，不会进入之后的上下文；花掉的 token 已记账。{RESET}",
@@ -259,10 +255,6 @@ def after_interrupt(
             RESET=RESET,
         )
     )
-    if s.log.state.nodes[stopped.node_id].guard_dirty and typer.confirm(
-        tr("被停掉的探索改动了工作树，回滚吗（git checkout -- . && git clean -fd）?"), default=False
-    ):
-        s.reset()
     emit(
         tr(
             "{DIM}下一句会从 {v1} 重新长出一个兄弟节点{RESET}",
@@ -275,27 +267,14 @@ def after_interrupt(
     retry_hint(s, emit=emit)
 
 
-def after_turn(s: core.Session, nid: str, dirty: bool) -> None:
-    if dirty:
-        if typer.confirm(
-            tr("revert working tree (git checkout -- . && git clean -fd)?"), default=False
-        ):
-            s.reset()
-        elif typer.confirm(tr("pin trunk to {v0} instead?", v0=s.name(nid)), default=False):
-            say(views.cmd_trunk(s, nid))
-
-
 def cli_turn(s: core.Session, text: str, *, explore: bool = False, retry: bool = False) -> None:
     try:
         with EscWatcher() as stop:
-            nid, dirty = run_input(s, text, explore=explore, stop=stop, retry=retry)
-    except agent.Interrupted as stopped:
-        after_interrupt(s, stopped)
-        return
+            run_input(s, text, explore=explore, stop=stop, retry=retry)
+    except agent.Interrupted:
+        after_interrupt(s)
     except agent.Failed as err:
         after_failure(s, err)
-        return
-    after_turn(s, nid, dirty)
 
 
 def interactive(s: core.Session) -> None:
@@ -401,13 +380,10 @@ def run_session(s: core.Session) -> None:
 
 
 def _pick_node(s: core.Session, name: str, emit: Callable[[list[str]], None]) -> str | None:
-    if name == "rewind" and not s.log.state.nodes:
-        typer.echo(tr("还没有可回退的节点"))
-        return None
     if _use_tui():
-        from kaipi.tui import pick_node, pick_rewind
+        from kaipi.tui import pick_node
 
-        return pick_rewind(s) if name == "rewind" else pick_node(s)
+        return pick_node(s)
     emit(views.cmd_tree(s))
     if name == "tree" or not s.log.state.nodes:
         return None
@@ -487,16 +463,6 @@ def slash(s: core.Session, cmd: views.Slash, *, emit: Callable[[list[str]], None
             ref = _pick_node(s, name, emit)
             if ref:
                 emit(views.cmd_go(s, ref))
-        case "rewind" if picker:
-            ref = args[0] if args else _pick_node(s, name, emit)
-            if not ref:
-                return True
-            typer.echo(views.rewind_preview(s, ref))
-            from kaipi.configuration import prompt
-
-            mode = prompt(tr("rewind [both|code|conversation|cancel]"), default="both")
-            if mode != "cancel":
-                emit(views.cmd_rewind(s, ref, mode))
         case _:
             out = views.verb(s, cmd)
             emit(
@@ -676,15 +642,6 @@ def archive(node_id: str) -> None:
 @app.command(cls=LocalizedCommand)
 def restore(node_id: str) -> None:
     say(views.cmd_restore(_session(), node_id))
-
-
-@app.command(cls=LocalizedCommand)
-def rewind(
-    node_id: str,
-    mode: Annotated[str, typer.Option(help="both | code | conversation")] = "both",
-) -> None:
-    """rewind code and/or conversation to a node; only agent-touched files are restored."""
-    say(views.cmd_rewind(_session(), node_id, mode))
 
 
 trunk_app = typer.Typer(cls=LocalizedGroup, invoke_without_command=True)

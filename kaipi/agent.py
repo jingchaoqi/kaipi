@@ -18,7 +18,6 @@ from kaipi.compact import truncate as truncate
 from kaipi.model import (
     EdgeAdded,
     GraftBlock,
-    Message,
     NodeAborted,
     NodeCompleted,
     NodeCreated,
@@ -163,26 +162,27 @@ def run_turn(
     budget = compact.Window(log, history, provider, model, window, stop, auto=auto_compact)
     outgoing = ctx
     usage, last, dropped, dirty = Usage(), Usage(), 0, False
-    tree0 = guard.snapshot(cwd)
-    baseline = (tree0, guard.head(cwd)) if exploration and tree0 else None
+    baseline: bytes | None = None
+
+    def check_workspace() -> bool:
+        nonlocal dirty, baseline
+        before, baseline = baseline, None
+        if before is None or guard.fingerprint(cwd) == before:
+            return False
+        dirty = True
+        hook("guard", "working tree changed during exploration")
+        return True
 
     def abort() -> Interrupted:
-        """Freeze what the model produced as an aborted node: kept so the user can see what
-        was thrown away, billed because it was really spent, never assembled into a request
-        again. The files it changed are recorded like any turn's, or a later rewind would
-        not know they exist."""
-        tree = guard.snapshot(cwd)
-        if tree:
-            guard.keep(cwd, f"{log.state.session_id}/{node_id}", tree)
+        """Keep the interrupted turn for display and billing only."""
+        check_workspace()
         log.append(
             NodeAborted(
                 id=node_id,
                 payload=payload,
                 usage=usage,
                 grafts=ctx.grafts,
-                tree=tree,
-                paths=guard.changed(cwd, tree0, tree),
-                guard_dirty=dirty or (baseline is not None and tree != tree0),
+                guard_dirty=dirty,
             )
         )
         return Interrupted(node_id, usage)
@@ -210,6 +210,8 @@ def run_turn(
                     hook("stop", reply.stop_reason)
                 break
             results: list[dict[str, Any]] = []
+            if exploration and not dirty:
+                baseline = guard.fingerprint(cwd)
             for call in calls:
                 # Checked per command, not once per step: a stop that arrives while the
                 # model is answering must not then run `rm -rf build` because the reply
@@ -221,12 +223,9 @@ def run_turn(
                 out = run_bash(cmd, cwd, stop=stop)
                 hook("out", out)
                 results.append({"type": "tool_result", "tool_use_id": call["id"], "content": out})
-            user: Message = {"role": "user", "content": results}
-            if baseline is not None and (guard.snapshot(cwd), guard.head(cwd)) != baseline:
-                user["content"].append({"type": "text", "text": guard.WARNING})
-                hook("guard", "working tree is dirty")
-                dirty, baseline = True, None  # warn once per turn
-            payload.append(user)
+            if check_workspace():
+                results.append({"type": "text", "text": guard.WARNING})
+            payload.append({"role": "user", "content": results})
         else:
             hook("stop", "max_steps")
     except Interrupted:  # the user's own stop, already recorded: it is not a failure
@@ -241,9 +240,6 @@ def run_turn(
         abort()
         raise Failed(f"{type(e).__name__}: {e}".split("\n")[0][:300]) from None
 
-    tree1 = guard.snapshot(cwd)
-    if tree1:
-        guard.keep(cwd, f"{log.state.session_id}/{node_id}", tree1)
     log.append(
         NodeCompleted(
             id=node_id,
@@ -253,8 +249,6 @@ def run_turn(
             context_tokens=last.context + last.output,
             checkpoint=None if budget.shortened else outgoing.checkpoint,
             dropped_thinking=dropped,
-            tree=tree1,
-            paths=guard.changed(cwd, tree0, tree1),
             guard_dirty=dirty,
         )
     )

@@ -54,6 +54,8 @@ def test_old_session_remains_readable_and_append_only(
     reopened = core.Session(tmp_path)
     assert reopened.leaf == nid
     assert path.read_bytes().startswith(raw) and auth.read_text() == config
+    for line in path.read_bytes()[len(raw) :].splitlines():
+        assert not {"tree", "paths"}.intersection(json.loads(line))
     for old_id, node in before.items():
         assert reopened.log.state.nodes[old_id].model_dump() == node
 
