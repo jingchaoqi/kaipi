@@ -45,7 +45,7 @@ def test_catalog_is_complete_and_parameters_match() -> None:
             if (
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Name)
-                and node.func.id == "tr"
+                and node.func.id in ("tr", "styled")
                 and node.args
                 and isinstance(node.args[0], ast.Constant)
             ):

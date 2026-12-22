@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from kaipi import agent, attachments, cli, context, core, graph, history, summarize, views
-from kaipi.model import Message, ReferenceEdge
+from kaipi.model import Message, ReferenceEdge, Usage
 from kaipi.providers import Reply
 from tests.conftest import Builder
 from tests.test_agent import FakeProvider, call, text
@@ -192,10 +192,12 @@ def test_retry_hints_and_plain_command(tmp_path: Path, capsys: pytest.CaptureFix
     assert cli.slash(s, views.parse_slash("/retry"))
     assert context.final_answer(s.log.state.nodes[s.leaf or ""]) == "new answer"
     capsys.readouterr()
-    cli.after_failure(s, agent.Failed("offline"))
-    assert "/retry" in capsys.readouterr().out
-    cli.after_interrupt(s)
-    assert "/retry" in capsys.readouterr().out
+    cli.after_abort(s, agent.Failed("offline"))
+    failed = capsys.readouterr().out
+    assert "offline" in failed and failed.count("/retry") == 1
+    cli.after_abort(s, agent.Interrupted("stopped", Usage()))
+    stopped = capsys.readouterr().out
+    assert "已停止" in stopped and stopped.count("/retry") == 1
     with pytest.raises(ValueError, match="不带参数"):
         cli.slash(s, views.parse_slash("/retry N1"))
     assert any("/retry" in row for row in views.cmd_help(s))

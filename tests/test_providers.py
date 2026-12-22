@@ -38,6 +38,26 @@ def _mock(handler: Any) -> httpx.Client:
     return httpx.Client(base_url="http://x", transport=httpx.MockTransport(handler))
 
 
+@pytest.mark.parametrize("factory", [OpenAICompatProvider, OpenAIResponsesProvider, GeminiProvider])
+def test_http_completion_errors(
+    factory: type[OpenAICompatProvider | OpenAIResponsesProvider | GeminiProvider],
+) -> None:
+    provider = factory("test", base_url="http://localhost", api_key="test")
+    replies = iter(
+        [
+            httpx.Response(429, headers={"Retry-After": "1.5"}, text="busy"),
+            httpx.Response(503, text="unavailable"),
+        ]
+    )
+    provider.client = _mock(lambda _: next(replies))
+    with pytest.raises(providers.RateLimited, match="busy") as limit:
+        provider.complete("system", MSGS[:1], [])
+    assert limit.value.retry_after == 1.5
+    with pytest.raises(httpx.HTTPStatusError) as failure:
+        provider.complete("system", MSGS[:1], [])
+    assert failure.value.response.status_code == 503
+
+
 # --- factory -------------------------------------------------------------------------
 
 

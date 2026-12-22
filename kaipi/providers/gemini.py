@@ -9,14 +9,7 @@ import httpx
 
 from kaipi.ledger import estimate_tokens
 from kaipi.model import Message, Usage, blocks, text_of
-from kaipi.providers import (
-    BASH_PARAMETERS,
-    BASH_TOOL_DESCRIPTION,
-    RateLimited,
-    Reply,
-    _retry_after,
-    http,
-)
+from kaipi.providers import BASH_PARAMETERS, BASH_TOOL_DESCRIPTION, Reply, http, post_json
 
 MAX_TOKENS = 16_000
 BASH_TOOL: dict[str, Any] = {
@@ -113,11 +106,7 @@ class GeminiProvider:
             "tools": [BASH_TOOL],
             "generationConfig": {"maxOutputTokens": self.max_output_tokens},
         }
-        r = self.client.post(f"/models/{self.model}:generateContent", json=body)
-        if r.status_code == 429:
-            raise RateLimited(r.text[:200], _retry_after(r.headers))
-        r.raise_for_status()
-        data = r.json()
+        data = post_json(self.client, f"/models/{self.model}:generateContent", body)
         self.seq += 1
         content, stop = from_candidate(data, self.seq)
         return Reply(

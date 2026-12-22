@@ -7,14 +7,7 @@ from typing import Any
 
 from kaipi.ledger import estimate_tokens
 from kaipi.model import Message, Usage, blocks, text_of
-from kaipi.providers import (
-    BASH_PARAMETERS,
-    BASH_TOOL_DESCRIPTION,
-    RateLimited,
-    Reply,
-    _retry_after,
-    http,
-)
+from kaipi.providers import BASH_PARAMETERS, BASH_TOOL_DESCRIPTION, Reply, http, post_json
 
 MAX_TOKENS = 16_000
 BASH_TOOL: dict[str, Any] = {
@@ -137,11 +130,7 @@ class OpenAIResponsesProvider:
             "include": ["reasoning.encrypted_content"],
             "max_output_tokens": self.max_output_tokens,
         }
-        r = self.client.post("/responses", json=body)
-        if r.status_code == 429:
-            raise RateLimited(r.text[:200], _retry_after(r.headers))
-        r.raise_for_status()
-        data = r.json()
+        data = post_json(self.client, "/responses", body)
         content, stop = from_output(data)
         return Reply(content=content, stop_reason=stop, usage=usage_from(data.get("usage", {})))
 

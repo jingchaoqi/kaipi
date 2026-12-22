@@ -57,6 +57,7 @@ from kaipi import (
     update,
     views,
 )
+from kaipi.display import DIM, RED, RESET
 from kaipi.i18n import tr
 from kaipi.store import kaipi_dir
 
@@ -693,7 +694,7 @@ class Terminal:
             self._title = title
 
     def rule(self) -> str:
-        return f"{cli.DIM}{'─' * self.columns()}{cli.RESET}"
+        return f"{DIM}{'─' * self.columns()}{RESET}"
 
     def label(self) -> str:
         return f"{self.s.name(self.s.leaf)}> "
@@ -763,7 +764,7 @@ class Terminal:
 
         def paint(text: str, source: tuple[int, int, int]) -> str:
             r, g, b = (round(a + (z - a) * fade) for a, z in zip(source, IDLE_COLOR, strict=True))
-            return f"\033[38;2;{r};{g};{b}m{text}{cli.RESET}"
+            return f"\033[38;2;{r};{g};{b}m{text}{RESET}"
 
         track = "".join(paint("•", color) for color in self._track_colors)
         shimmer = "".join(
@@ -831,9 +832,7 @@ class Terminal:
                 ]:
                     line = short_line(content, width)
                     padding = " " * (row_width - get_cwidth(line))
-                    self.write(
-                        " " * indent + f"\033[48;2;59;66;64m{style}{line}{padding}{cli.RESET}"
-                    )
+                    self.write(" " * indent + f"\033[48;2;59;66;64m{style}{line}{padding}{RESET}")
             elif kind != "out":  # Tool output stays in the node.
                 if kind == "ledger":
                     self.flush_answer()
@@ -978,11 +977,8 @@ class Terminal:
             )
             # Keep the editor alive on failure. Restarting it can lose keys typed
             # between the final redraw and the next prompt, especially after Esc.
-            if isinstance(err, agent.Failed):
-                cli.after_failure(self.s, err, emit=self.write)
-                outcome["reported"] = True
-            elif isinstance(err, agent.Interrupted):
-                cli.after_interrupt(self.s, emit=self.write)
+            if isinstance(err, (agent.Failed, agent.Interrupted)):
+                cli.after_abort(self.s, err, emit=self.write)
                 outcome["reported"] = True
 
         async def redraw(app: Application[str]) -> None:
@@ -1041,7 +1037,7 @@ def loop(s: core.Session) -> None:
     t = Terminal(s)
     if s.leaf:
         t.replay()
-    update.background(lambda text: print(f"\n{cli.DIM}{text}{cli.RESET}\n"))
+    update.background(lambda text: print(f"\n{DIM}{text}{RESET}\n"))
     line = ""
     while True:
         try:
@@ -1109,5 +1105,5 @@ def loop(s: core.Session) -> None:
         except (EOFError, KeyboardInterrupt):
             return
         except (typer.BadParameter, ValueError) as e:
-            print(f"{cli.RED}{e}{cli.RESET}")
+            print(f"{RED}{e}{RESET}")
         line = following

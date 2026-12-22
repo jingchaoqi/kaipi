@@ -33,6 +33,7 @@ import tempfile
 from pathlib import Path
 
 from kaipi import core, views
+from kaipi.display import BOLD, DIM, GREEN, RED, RESET
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -40,7 +41,6 @@ from kaipi import cli, context, graph, ledger, titles  # noqa: E402
 from kaipi.model import Message, NodeArchived, ReferenceEdge, Usage  # noqa: E402
 from kaipi.providers import Provider, Reply  # noqa: E402
 
-GREEN, RED, DIM, BOLD, RESET = cli.GREEN, cli.RED, cli.DIM, cli.BOLD, cli.RESET
 YELLOW = "\033[33m"  # SKIP: the CLI has no use for it
 
 # A repo small enough to be cheap and real enough that the model must run commands.

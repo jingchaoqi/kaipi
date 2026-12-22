@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sys
 import threading
 from pathlib import Path
@@ -159,6 +160,25 @@ def test_invalid_catalog_does_not_change_saved_data(
     assert "刷新失败" in result.output
     assert providers.auth_file().read_bytes() == before
     assert not ledger.catalog_path().exists()
+
+
+def test_failed_key_replacement_is_private_and_leaves_no_temp_file(
+    configured: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = providers.auth_file()
+    before = path.read_bytes()
+    files = set(path.parent.iterdir())
+
+    def fail(src: str, dst: Path) -> None:
+        assert dst == path and Path(src).parent == path.parent
+        assert Path(src).stat().st_mode & 0o777 == 0o600
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", fail)
+    with pytest.raises(OSError, match="disk full"):
+        providers.save_auth("openai", "https://example.org", "new-key", ["model"])
+    assert path.read_bytes() == before
+    assert set(path.parent.iterdir()) == files
 
 
 def test_offline_refresh_and_failed_save_preserve_data(

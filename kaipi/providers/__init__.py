@@ -1,10 +1,9 @@
-"""One provider interface, two implementations (§3)."""
+"""One provider interface, four wire protocols (§3)."""
 
 from __future__ import annotations
 
 import os
 import re
-import tempfile
 import tomllib
 from pathlib import Path
 from typing import Any, Literal, Protocol
@@ -13,6 +12,7 @@ from urllib.parse import urlparse
 import httpx
 from pydantic import BaseModel, Field
 
+from kaipi.files import atomic_write
 from kaipi.i18n import tr
 from kaipi.model import Message, Usage
 
@@ -50,6 +50,15 @@ def _retry_after(headers: Any) -> float | None:
         return float(headers.get("retry-after") or 0) or None
     except (TypeError, ValueError):
         return None
+
+
+def post_json(client: httpx.Client, path: str, body: dict[str, Any]) -> dict[str, Any]:
+    response = client.post(path, json=body)
+    if response.status_code == 429:
+        raise RateLimited(response.text[:200], _retry_after(response.headers))
+    response.raise_for_status()
+    data: dict[str, Any] = response.json()
+    return data
 
 
 class Reply(BaseModel):
@@ -201,23 +210,13 @@ def use_model(provider: str, model: str) -> Path:
 
 def _write(data: dict[str, Any]) -> Path:
     p = auth_file()
-    p.parent.mkdir(parents=True, exist_ok=True)
     body = [f'model = "{data.get("model", "")}"', f'provider = "{data.get("provider", "")}"', ""]
     for who, cfg in data.get("providers", {}).items():
         body += [f"[providers.{who}]"]
         for k, v in cfg.items():
             body += [f"{k} = {list(v)!r}" if isinstance(v, list) else f'{k} = "{v}"']
         body += [""]
-    # It holds credentials: 600 before a byte is written, not after - write-then-chmod
-    # leaves the key world-readable for a moment under the usual 022 umask.
-    fd, temporary = tempfile.mkstemp(dir=p.parent)  # mode 600 from creation
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write("\n".join(body))
-        os.replace(temporary, p)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+    atomic_write(p, "\n".join(body))
     return p
 
 

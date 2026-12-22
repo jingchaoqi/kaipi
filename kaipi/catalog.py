@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import json
 import math
-import os
-import tempfile
 import tomllib
 
 import httpx
 
 from kaipi import ledger, providers
+from kaipi.files import atomic_write
 
 URL = "https://raw.githubusercontent.com/jingchaoqi/kaipi/master/kaipi/pricing.toml"
 
@@ -47,23 +46,15 @@ def save(name: str, models: list[str], prices: dict[str, ledger.Price]) -> None:
     path = ledger.catalog_path()
     before = path.read_bytes() if path.exists() else None
     merged = ledger.catalog_prices() | prices
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(dir=path.parent)
+    atomic_write(path, json.dumps({key: price.model_dump() for key, price in merged.items()}))
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump({key: price.model_dump() for key, price in merged.items()}, stream)
-        os.replace(temporary, path)
-        try:
-            providers.save_auth(name, models=models)
-        except BaseException:
-            if before is None:
-                path.unlink()
-            else:
-                path.write_bytes(before)
-            raise
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+        providers.save_auth(name, models=models)
+    except BaseException:
+        if before is None:
+            path.unlink()
+        else:
+            atomic_write(path, before)
+        raise
 
 
 def preview(name: str, saved_models: list[str]) -> tuple[dict[str, ledger.Price], list[str]]:

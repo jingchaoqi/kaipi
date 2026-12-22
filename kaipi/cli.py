@@ -14,6 +14,7 @@ import typer
 from typer.core import TyperArgument, TyperCommand, TyperGroup, TyperOption
 
 from kaipi import agent, core, history, i18n, ledger, settings, update, views
+from kaipi.display import BOLD, DIM, RED, RESET, styled
 from kaipi.i18n import tr
 from kaipi.store import list_sessions
 
@@ -63,7 +64,6 @@ class LocalizedGroup(TyperGroup):
 app = typer.Typer(
     cls=LocalizedGroup, add_completion=False, no_args_is_help=False, invoke_without_command=True
 )
-GREEN, RED, DIM, BOLD, RESET = "\033[32m", "\033[31m", "\033[2m", "\033[1m", "\033[0m"
 
 
 def clear_terminal() -> None:
@@ -86,11 +86,9 @@ def refuse_if_open(cwd: Path) -> None:
     holder = core.lock_holder(cwd)
     if holder is not None:
         typer.echo(
-            tr(
+            styled(
                 "{RED}此目录已有会话正在运行（进程 {pid}），请先退出该会话。{RESET}",
-                RED=RED,
                 pid=holder["pid"],
-                RESET=RESET,
             )
         )
         raise typer.Exit(1)
@@ -150,7 +148,7 @@ def print_hook(kind: str, t: str, *, emit: Callable[[str], None] = typer.echo) -
     elif kind == "out":
         emit(preview(t))
     elif kind == "guard":
-        emit(tr("{RED}探索期间检测到工作区变化，请检查 git status。{RESET}", RED=RED, RESET=RESET))
+        emit(styled("{RED}探索期间检测到工作区变化，请检查 git status。{RESET}"))
     elif kind == "wait":
         emit(f"{DIM}⏳ {t}{RESET}")
     elif kind == "ledger":
@@ -222,57 +220,31 @@ class EscWatcher:
             termios.tcsetattr(self._fd, termios.TCSADRAIN, self._saved)
 
 
-def retry_hint(s: core.Session, *, emit: Callable[[str], None] = typer.echo) -> None:
+def after_abort(
+    s: core.Session,
+    err: agent.Failed | agent.Interrupted,
+    *,
+    emit: Callable[[str], None] = typer.echo,
+) -> None:
+    parent = s.name(s.leaf)
+    if isinstance(err, agent.Failed):
+        emit(styled("{RED}这一轮没能完成：{err}{RESET}", err=tr(str(err))))
+        emit(
+            styled("{DIM}已花掉的 token 记在账上；下一句从 {v1} 重新长出兄弟节点{RESET}", v1=parent)
+        )
+    else:
+        emit(styled("{RED}已停止。这一轮作废，不会进入之后的上下文；花掉的 token 已记账。{RESET}"))
+        emit(styled("{DIM}下一句会从 {v1} 重新长出一个兄弟节点{RESET}", v1=parent))
     if s.can_retry:
         emit(tr("输入 /retry 可重新运行上一轮。"))
-
-
-def after_failure(
-    s: core.Session, err: agent.Failed, *, emit: Callable[[str], None] = typer.echo
-) -> None:
-    """A provider that refused ends the turn like a stop does: the node is aborted, the
-    tokens it burned are billed, and the cursor is back on the parent to try again."""
-    emit(tr("{RED}这一轮没能完成：{err}{RESET}", RED=RED, err=tr(str(err)), RESET=RESET))
-    emit(
-        tr(
-            "{DIM}已花掉的 token 记在账上；下一句从 {v1} 重新长出兄弟节点{RESET}",
-            DIM=DIM,
-            v1=s.name(s.leaf),
-            RESET=RESET,
-        )
-    )
-
-    retry_hint(s, emit=emit)
-
-
-def after_interrupt(s: core.Session, *, emit: Callable[[str], None] = typer.echo) -> None:
-    emit(
-        tr(
-            "{RED}已停止。这一轮作废，不会进入之后的上下文；花掉的 token 已记账。{RESET}",
-            RED=RED,
-            RESET=RESET,
-        )
-    )
-    emit(
-        tr(
-            "{DIM}下一句会从 {v1} 重新长出一个兄弟节点{RESET}",
-            DIM=DIM,
-            v1=s.name(s.leaf),
-            RESET=RESET,
-        )
-    )
-
-    retry_hint(s, emit=emit)
 
 
 def cli_turn(s: core.Session, text: str, *, explore: bool = False, retry: bool = False) -> None:
     try:
         with EscWatcher() as stop:
             run_input(s, text, explore=explore, stop=stop, retry=retry)
-    except agent.Interrupted:
-        after_interrupt(s)
-    except agent.Failed as err:
-        after_failure(s, err)
+    except (agent.Interrupted, agent.Failed) as err:
+        after_abort(s, err)
 
 
 def interactive(s: core.Session) -> None:
@@ -344,12 +316,12 @@ def run_session(s: core.Session) -> None:
             s.log.path.unlink(missing_ok=True)
         if upgrade is None:
             clear_terminal()
-            typer.echo(tr("\n  {DIM}已关闭会话{RESET}\n", DIM=DIM, RESET=RESET))
+            typer.echo(styled("\n  {DIM}已关闭会话{RESET}\n"))
             st = s.log.state
             if st.nodes:
                 title = " ".join(core.session_title(st).split())
                 directory = views._home(s.cwd, limit=len(str(s.cwd)))
-                typer.echo(tr("  {DIM}会话详情：{RESET}", DIM=DIM, RESET=RESET))
+                typer.echo(styled("  {DIM}会话详情：{RESET}"))
                 typer.echo(
                     tr(
                         "  {title} | {directory} | {v2} 个节点 | ${v3:.4f}\n",
@@ -360,19 +332,13 @@ def run_session(s: core.Session) -> None:
                     )
                 )
                 typer.echo(
-                    tr(
-                        "  {DIM}恢复此会话：{RESET}\n  {GREEN}kaipi -r {v3}{v4}\n",
-                        DIM=DIM,
-                        RESET=RESET,
-                        GREEN=GREEN,
+                    styled(
+                        "  {DIM}恢复此会话：{RESET}\n  {GREEN}kaipi -r {v3}{RESET}\n",
                         v3=s.log.path.stem,
-                        v4=RESET,
                     )
                 )
             else:
-                typer.echo(
-                    tr("  {DIM}本次尚无对话。{RESET}\n\n  重新开始：kaipi\n", DIM=DIM, RESET=RESET)
-                )
+                typer.echo(styled("  {DIM}本次尚无对话。{RESET}\n\n  重新开始：kaipi\n"))
     if upgrade:
         update.install(upgrade, resume=s.log.path.stem)
 
@@ -466,7 +432,7 @@ def slash(s: core.Session, cmd: views.Slash, *, emit: Callable[[list[str]], None
             emit(
                 out
                 if out is not None
-                else [tr("{RED}unknown command /{name}{RESET}", RED=RED, name=name, RESET=RESET)]
+                else [styled("{RED}unknown command /{name}{RESET}", name=name)]
             )
     return True
 
@@ -500,47 +466,25 @@ def onboard() -> None:
             except (EOFError, KeyboardInterrupt, typer.Abort):
                 raise typer.Exit() from None
     if not has_key:
-        typer.echo(
-            tr(
-                "{DIM}第 1 步 / 共 2 步：选一个 API 提供商，填上地址和 key。{RESET}\n",
-                DIM=DIM,
-                RESET=RESET,
-            )
-        )
+        typer.echo(styled("{DIM}第 1 步 / 共 2 步：选一个 API 提供商，填上地址和 key。{RESET}\n"))
         if not cmd_provider():
             raise typer.Exit()
         configured = True
         typer.echo("")
     if not (os.environ.get("KAIPI_MODEL") or active_model()):
         if configured_models():
-            typer.echo(
-                tr("{DIM}第 2 步 / 共 2 步：挑一个模型启用。{RESET}\n", DIM=DIM, RESET=RESET)
-            )
+            typer.echo(styled("{DIM}第 2 步 / 共 2 步：挑一个模型启用。{RESET}\n"))
             if not cmd_model():
                 raise typer.Exit()
             configured = True
         else:
-            typer.echo(
-                tr(
-                    "{RED}还没有可用的模型：再跑一次 /provider，把 model id 填上{RESET}",
-                    RED=RED,
-                    RESET=RESET,
-                )
-            )
+            typer.echo(styled("{RED}还没有可用的模型：再跑一次 /provider，把 model id 填上{RESET}"))
             raise typer.Exit(1)
         typer.echo(
-            tr(
-                "\n{GREEN}配置完成！直接描述你要做的事，它会自己查看代码、执行命令。{RESET}",
-                GREEN=GREEN,
-                RESET=RESET,
-            )
+            styled("\n{GREEN}配置完成！直接描述你要做的事，它会自己查看代码、执行命令。{RESET}")
         )
         typer.echo(
-            tr(
-                "{DIM}随时 /tree 看分支，Esc 停掉跑歪的一轮，/ledger 看省了多少。{RESET}\n",
-                DIM=DIM,
-                RESET=RESET,
-            )
+            styled("{DIM}随时 /tree 看分支，Esc 停掉跑歪的一轮，/ledger 看省了多少。{RESET}\n")
         )
 
     if configured:
@@ -553,13 +497,7 @@ def _session(*, mutate: bool = True) -> core.Session:
         refuse_if_open(Path.cwd())
     elif not list_sessions(Path.cwd()):
         # a read-only command must not conjure an empty session into `kaipi sessions`
-        typer.echo(
-            tr(
-                "{DIM}no session in this directory yet; run `kaipi` to start one{RESET}",
-                DIM=DIM,
-                RESET=RESET,
-            )
-        )
+        typer.echo(styled("{DIM}no session in this directory yet; run `kaipi` to start one{RESET}"))
         raise typer.Exit(0)
     return core.Session(Path.cwd())
 

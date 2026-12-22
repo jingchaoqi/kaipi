@@ -21,10 +21,8 @@ from prompt_toolkit.validation import Validator
 from prompt_toolkit.widgets import Label
 
 from kaipi import catalog, i18n, ledger, menus, settings, update
-from kaipi.display import columns
+from kaipi.display import BOLD, DIM, GREEN, RESET, columns, styled
 from kaipi.i18n import tr
-
-GREEN, RED, DIM, BOLD, RESET = "\033[32m", "\033[31m", "\033[2m", "\033[1m", "\033[0m"
 
 
 def statusline() -> None:
@@ -96,56 +94,52 @@ def config() -> None:
         )
 
 
-def prompt(label: str, **kwargs: Any) -> Any:
+def prompt(
+    label: str, *, default: str | None = None, hide_input: bool = False, show_default: bool = True
+) -> str:
     if not sys.stdin.isatty():
-        # Also support cancellation in plain/piped mode.
-        value = typer.prompt(label, **{**kwargs, "type": str})
+        value: str = typer.prompt(
+            label, type=str, default=default, hide_input=hide_input, show_default=show_default
+        )
         if "\x1b" in value:
             raise KeyboardInterrupt
-    else:
-        keys = KeyBindings()
+        return value
 
-        @keys.add("escape")
-        def cancel(event: Any) -> None:
-            event.app.exit(exception=KeyboardInterrupt())
-
-        session: PromptSession[str] = PromptSession(key_bindings=keys)
-        session.app.ttimeoutlen = 0.1
-        default = kwargs.get("default")
-        suffix = f" [{default}]" if default and kwargs.get("show_default", True) else ""
-        value = (
-            session.prompt(f"{label}{suffix}: ", is_password=kwargs.get("hide_input", False))
-            or default
-            or ""
-        )
-    try:
-        return kwargs.get("type", str)(value)
-    except ValueError as e:
-        raise typer.BadParameter(tr("请输入有效序号")) from e
+    keys = KeyBindings()
+    keys.add("escape")(menus.cancel)
+    session: PromptSession[str] = PromptSession(key_bindings=keys)
+    session.app.ttimeoutlen = 0.1
+    suffix = f" [{default}]" if default and show_default else ""
+    return session.prompt(f"{label}{suffix}: ", is_password=hide_input) or default or ""
 
 
 def run(command: Callable[[], None]) -> bool:
-    typer.echo(tr("{DIM}Esc 退出当前命令，不修改任何配置{RESET}", DIM=DIM, RESET=RESET))
+    typer.echo(styled("{DIM}Esc 退出当前命令，不修改任何配置{RESET}"))
     try:
         command()
     except (EOFError, KeyboardInterrupt, typer.Abort):
-        typer.echo(tr("{DIM}已取消，配置未修改{RESET}", DIM=DIM, RESET=RESET))
+        typer.echo(styled("{DIM}已取消，配置未修改{RESET}"))
         return False
     return True
+
+
+def _numbered(title: str, rows: list[str], label: str, default: str | None = None) -> int:
+    typer.echo(f"{BOLD}{title}{RESET}")
+    for i, row in enumerate(rows, 1):
+        typer.echo(f"  {i:>2}. {row}")
+    try:
+        pick = int(prompt(label, default=default)) - 1
+    except ValueError as e:
+        raise typer.BadParameter(tr("请输入有效序号")) from e
+    if not 0 <= pick < len(rows):
+        raise typer.BadParameter(tr("序号要在 1..{v0} 之间", v0=len(rows)))
+    return pick
 
 
 def choose(rows: list[str], current: int = 0, *, title: str = "选择模型", hint: str = "") -> int:
     title = tr(title)
     if not sys.stdin.isatty():
-        typer.echo(f"{BOLD}{title}{RESET}")
-        for i, row in enumerate(rows, 1):
-            typer.echo(f"  {i:>2}. {row}")
-        pick = (
-            int(prompt("序号 / Number" if hint else tr("序号"), type=int, default=current + 1)) - 1
-        )
-        if not 0 <= pick < len(rows):
-            raise typer.BadParameter(tr("序号要在 1..{v0} 之间", v0=len(rows)))
-        return pick
+        return _numbered(title, rows, "序号 / Number" if hint else tr("序号"), str(current + 1))
     return menus.select(
         title,
         [(i, ANSI(row)) for i, row in enumerate(rows)],
@@ -156,13 +150,7 @@ def choose(rows: list[str], current: int = 0, *, title: str = "选择模型", hi
 
 def choose_provider(rows: list[str]) -> int:
     if not sys.stdin.isatty():
-        typer.echo(tr("{BOLD}选择 API 提供商{RESET}", BOLD=BOLD, RESET=RESET))
-        for i, row in enumerate(rows, 1):
-            typer.echo(f"  {i:>2}. {row}")
-        pick = int(prompt(tr("序号"), type=int)) - 1
-        if not 0 <= pick < len(rows):
-            raise typer.BadParameter(tr("序号要在 1..{v0} 之间", v0=len(rows)))
-        return pick
+        return _numbered(tr("选择 API 提供商"), rows, tr("序号"))
 
     def selected(text: str) -> int | None:
         try:
@@ -186,9 +174,7 @@ def choose_provider(rows: list[str]) -> int:
         buffer.text = str(index + 1)
         buffer.cursor_position = len(buffer.text)
 
-    @keys.add("escape", eager=True)
-    def cancel(event: Any) -> None:
-        event.app.exit(exception=KeyboardInterrupt())
+    keys.add("escape", eager=True)(menus.cancel)
 
     session: PromptSession[str] = PromptSession(
         tr("序号："),
@@ -245,7 +231,7 @@ def provider(*, report: Callable[[str], None] = typer.echo) -> None:
     current = auth()
     done = current.get("providers", {})
     if done:
-        typer.echo(tr("{BOLD}已配置的提供商{RESET}", BOLD=BOLD, RESET=RESET))
+        typer.echo(styled("{BOLD}已配置的提供商{RESET}"))
         for row in columns(
             [
                 (
@@ -257,13 +243,7 @@ def provider(*, report: Callable[[str], None] = typer.echo) -> None:
             ]
         ):
             typer.echo(f"   · {row}")
-        typer.echo(
-            tr(
-                "{DIM}下面选一个即可新增或修改；切换用哪个模型是 /model 的事{RESET}",
-                DIM=DIM,
-                RESET=RESET,
-            )
-        )
+        typer.echo(styled("{DIM}下面选一个即可新增或修改；切换用哪个模型是 /model 的事{RESET}"))
 
     names = list(BUILTIN)
     rows = []
@@ -295,15 +275,9 @@ def provider(*, report: Callable[[str], None] = typer.echo) -> None:
             try:
                 remove_auth(name)
             except OSError:
-                report(
-                    tr(
-                        "{RED}清除失败，原配置已保留；请检查配置目录权限{RESET}",
-                        RED=RED,
-                        RESET=RESET,
-                    )
-                )
+                report(styled("{RED}清除失败，原配置已保留；请检查配置目录权限{RESET}"))
                 return
-            report(tr("{GREEN}{name} 的配置已清除{RESET}", GREEN=GREEN, name=name, RESET=RESET))
+            report(styled("{GREEN}{name} 的配置已清除{RESET}", name=name))
             if was_active:
                 report(tr("当前模型选择已清除，请用 /model 选择其他模型，或 /provider 添加配置"))
             return
@@ -325,14 +299,7 @@ def provider(*, report: Callable[[str], None] = typer.echo) -> None:
         if pr.provider in {name, cfg.model_catalog} and m not in pricing.legacy_models
     ]
     if known:
-        typer.echo(
-            tr(
-                "{DIM}价格表里这个提供商的模型：{v1}{RESET}",
-                DIM=DIM,
-                v1=", ".join(known),
-                RESET=RESET,
-            )
-        )
+        typer.echo(styled("{DIM}价格表里这个提供商的模型：{v1}{RESET}", v1=", ".join(known)))
     defaults = known or saved.get("models", [])
     listed = prompt(
         tr("你要用的 model id（回车全部接受；只选部分请手动输入，逗号分隔）")
@@ -344,23 +311,10 @@ def provider(*, report: Callable[[str], None] = typer.echo) -> None:
 
     path = save_auth(name, base.strip().rstrip("/"), key, picked)
     report(
-        tr(
-            "{GREEN}{name} 已保存到 {path}（权限 600，只有你能读）{RESET}",
-            GREEN=GREEN,
-            name=name,
-            path=path,
-            RESET=RESET,
-        )
+        styled("{GREEN}{name} 已保存到 {path}（权限 600，只有你能读）{RESET}", name=name, path=path)
     )
-    typer.echo(
-        tr(
-            "{DIM}临时想换 key，export {v1} 仍然优先于这里{RESET}",
-            DIM=DIM,
-            v1=cfg.api_key_env,
-            RESET=RESET,
-        )
-    )
-    typer.echo(tr("{DIM}接下来用 /model 选一个模型启用{RESET}", DIM=DIM, RESET=RESET))
+    typer.echo(styled("{DIM}临时想换 key，export {v1} 仍然优先于这里{RESET}", v1=cfg.api_key_env))
+    typer.echo(styled("{DIM}接下来用 /model 选一个模型启用{RESET}"))
 
 
 def model(*, report: Callable[[str], None] = typer.echo) -> None:
@@ -371,11 +325,7 @@ def model(*, report: Callable[[str], None] = typer.echo) -> None:
     pairs = configured_models()
     if not pairs:
         report(
-            tr(
-                "{RED}还没有可选的模型。先跑 /provider 配置一个提供商并列出它的 model id{RESET}",
-                RED=RED,
-                RESET=RESET,
-            )
+            styled("{RED}还没有可选的模型。先跑 /provider 配置一个提供商并列出它的 model id{RESET}")
         )
         return
     now, pricing = active_model(), ledger.Pricing.load()
@@ -394,35 +344,25 @@ def model(*, report: Callable[[str], None] = typer.echo) -> None:
             current = i
     who, model = pairs[choose(columns(rows), current)]
     use_model(who, model)
-    report(
-        tr(
-            "{GREEN}已启用 {model}（{who}），下一句开始生效{RESET}",
-            GREEN=GREEN,
-            model=model,
-            who=who,
-            RESET=RESET,
-        )
-    )
+    report(styled("{GREEN}已启用 {model}（{who}），下一句开始生效{RESET}", model=model, who=who))
 
 
 def refresh(
     name: str, saved_models: list[str], *, report: Callable[[str], None] = typer.echo
 ) -> None:
-    typer.echo(tr("{DIM}正在读取 kaipi 在线模型与价格目录…{RESET}", DIM=DIM, RESET=RESET))
+    typer.echo(styled("{DIM}正在读取 kaipi 在线模型与价格目录…{RESET}"))
     try:
         prices, ids = catalog.preview(name, saved_models)
     except (OSError, ValueError, httpx.HTTPError):
-        report(tr("{RED}刷新失败，原配置和价格已保留；请稍后重试{RESET}", RED=RED, RESET=RESET))
+        report(styled("{RED}刷新失败，原配置和价格已保留；请稍后重试{RESET}"))
         return
     added = [m for m in ids if m not in saved_models]
     typer.echo(
-        tr(
+        styled(
             "{BOLD}{name} · 目录内 {v2} 个模型 · 新增 {v3} 个{RESET}",
-            BOLD=BOLD,
             name=name,
             v2=len(prices),
             v3=len(added),
-            RESET=RESET,
         )
     )
     for row in columns(
@@ -435,20 +375,11 @@ def refresh(
         ]
     ):
         typer.echo(f"  {row}")
-    typer.echo(
-        tr("{DIM}保留自定义模型和价格；保存后可在 /model 中选择{RESET}", DIM=DIM, RESET=RESET)
-    )
+    typer.echo(styled("{DIM}保留自定义模型和价格；保存后可在 /model 中选择{RESET}"))
     prompt(tr("回车保存刷新结果；Esc 取消"), default="", show_default=False)
     try:
         catalog.save(name, ids, prices)
     except OSError:
-        report(tr("{RED}保存失败，原配置和价格已保留{RESET}", RED=RED, RESET=RESET))
+        report(styled("{RED}保存失败，原配置和价格已保留{RESET}"))
         return
-    report(
-        tr(
-            "{GREEN}{name} 模型与价格已刷新，/model 可立即使用{RESET}",
-            GREEN=GREEN,
-            name=name,
-            RESET=RESET,
-        )
-    )
+    report(styled("{GREEN}{name} 模型与价格已刷新，/model 可立即使用{RESET}", name=name))

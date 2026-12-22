@@ -139,9 +139,9 @@
     "zh": "会话费用",
     "en": "Session cost"
   },
-  "\n{bold}kaipi {v1} · 状态{reset}\n": {
-    "zh": "\n{bold}kaipi {v1} · 状态{reset}\n",
-    "en": "\n{bold}kaipi {v1} · Status{reset}\n"
+  "\n{BOLD}kaipi {v1} · 状态{RESET}\n": {
+    "zh": "\n{BOLD}kaipi {v1} · 状态{RESET}\n",
+    "en": "\n{BOLD}kaipi {v1} · Status{RESET}\n"
   },
   "探索分支未并入主干": {
     "zh": "探索分支未并入主干",
@@ -179,9 +179,9 @@
     "zh": "{DIM}已经在这个会话里{RESET}",
     "en": "{DIM}Already in this session{RESET}"
   },
-  "{GREEN}接上 {v1}  {v2}{RESET}  {DIM}{v5} 轮，光标在 {v6}{v7}": {
-    "zh": "{GREEN}接上 {v1}  {v2}{RESET}  {DIM}{v5} 轮，光标在 {v6}{v7}",
-    "en": "{GREEN}Resumed {v1}  {v2}{RESET}  {DIM}{v5} turns, cursor at {v6}{v7}"
+  "{GREEN}接上 {v1}  {v2}{RESET}  {DIM}{v5} 轮，光标在 {v6}{RESET}": {
+    "zh": "{GREEN}接上 {v1}  {v2}{RESET}  {DIM}{v5} 轮，光标在 {v6}{RESET}",
+    "en": "{GREEN}Resumed {v1}  {v2}{RESET}  {DIM}{v5} turns, cursor at {v6}{RESET}"
   },
   "用法：/rename <名字>": {
     "zh": "用法：/rename <名字>",
@@ -375,9 +375,9 @@
     "zh": "  {title} | {directory} | {v2} 个节点 | ${v3:.4f}\n",
     "en": "  {title} | {directory} | {v2} nodes | ${v3:.4f}\n"
   },
-  "  {DIM}恢复此会话：{RESET}\n  {GREEN}kaipi -r {v3}{v4}\n": {
-    "zh": "  {DIM}恢复此会话：{RESET}\n  {GREEN}kaipi -r {v3}{v4}\n",
-    "en": "  {DIM}Resume this session:{RESET}\n  {GREEN}kaipi -r {v3}{v4}\n"
+  "  {DIM}恢复此会话：{RESET}\n  {GREEN}kaipi -r {v3}{RESET}\n": {
+    "zh": "  {DIM}恢复此会话：{RESET}\n  {GREEN}kaipi -r {v3}{RESET}\n",
+    "en": "  {DIM}Resume this session:{RESET}\n  {GREEN}kaipi -r {v3}{RESET}\n"
   },
   "  {DIM}本次尚无对话。{RESET}\n\n  重新开始：kaipi\n": {
     "zh": "  {DIM}本次尚无会话。{RESET}\n\n  重新开始：kaipi\n",
@@ -674,10 +674,6 @@
   "↑↓ 选择 · Enter 确认 · Esc 退出，不修改配置": {
     "zh": "↑↓ 选择 · Enter 确认 · Esc 退出，不修改配置",
     "en": "↑↓ select · Enter confirm · Esc cancel without changes"
-  },
-  "{BOLD}选择 API 提供商{RESET}": {
-    "zh": "{BOLD}选择 API 提供商{RESET}",
-    "en": "{BOLD}Choose an API provider{RESET}"
   },
   "序号：": {
     "zh": "序号：",
@@ -1411,9 +1407,9 @@
     "zh": "↑ 撤回最新排队消息",
     "en": "↑ Recall the most recently queued message"
   },
-  "\n  {dim}上下文按当前路径统计，压缩状态变化后使用估算值，待嫁接内容未计入。{reset}\n": {
-    "zh": "\n  {dim}上下文按当前路径统计，压缩状态变化后使用估算值，待嫁接内容未计入。{reset}\n",
-    "en": "\n  {dim}Context follows the current path and is estimated after a summary change. Pending grafts are excluded.{reset}\n"
+  "\n  {DIM}上下文按当前路径统计，压缩状态变化后使用估算值，待嫁接内容未计入。{RESET}\n": {
+    "zh": "\n  {DIM}上下文按当前路径统计，压缩状态变化后使用估算值，待嫁接内容未计入。{RESET}\n",
+    "en": "\n  {DIM}Context follows the current path and is estimated after a summary change. Pending grafts are excluded.{RESET}\n"
   },
   "自动压缩上下文": {
     "zh": "自动压缩上下文",

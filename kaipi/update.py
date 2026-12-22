@@ -21,6 +21,7 @@ import httpx
 from packaging.version import Version
 
 from kaipi import settings
+from kaipi.files import atomic_write
 from kaipi.i18n import tr
 
 REPO = "https://github.com/jingchaoqi/kaipi"
@@ -46,11 +47,7 @@ def _read_cache() -> dict[str, Any]:
 
 def _save_cache(value: dict[str, Any]) -> None:
     try:
-        root = cache_dir()
-        root.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(mode="w", dir=root, delete=False) as stream:
-            json.dump(value, stream)
-        os.replace(stream.name, root / "update.json")
+        atomic_write(cache_dir() / "update.json", json.dumps(value))
     except OSError:
         pass  # a read-only cache must not prevent using kaipi
 

@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 from pathlib import Path
 from typing import Any
+
+from kaipi.files import atomic_write
 
 STATUSLINE_ITEMS = {
     "provider": "提供商",
@@ -69,14 +70,4 @@ def statusline() -> dict[str, str]:
 
 def save(changes: dict[str, Any]) -> None:
     data = read() | changes
-    target = path()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(dir=target.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(data, stream, ensure_ascii=False, indent=2)
-            stream.write("\n")
-        os.replace(temporary, target)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+    atomic_write(path(), json.dumps(data, ensure_ascii=False, indent=2) + "\n")

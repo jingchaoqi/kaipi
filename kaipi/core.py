@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import sys
-import tempfile
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -17,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from kaipi import agent, attachments, context, graph, guard, ledger, providers, summarize, titles
 from kaipi.compact import Window
+from kaipi.files import atomic_write
 from kaipi.i18n import tr
 from kaipi.model import (
     CompactionChanged,
@@ -251,15 +251,7 @@ class Session:
         with self.lock:
             kaipi_dir(self.cwd)
             cur = Cursor(session=self.log.path.name, leaf=self.leaf, pending=self.pending)
-            fd, temporary = tempfile.mkstemp(prefix=".cursor-", dir=self.cursor_path.parent)
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                    stream.write(cur.model_dump_json())
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                os.replace(temporary, self.cursor_path)
-            finally:
-                Path(temporary).unlink(missing_ok=True)
+            atomic_write(self.cursor_path, cur.model_dump_json(), sync=True)
 
     def _build(self, model: str) -> Provider:
         from kaipi.providers import ProviderConfig, build
