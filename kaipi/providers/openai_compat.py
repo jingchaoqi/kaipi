@@ -81,6 +81,8 @@ def to_openai(system: str, messages: list[Message]) -> list[dict[str, Any]]:
 def from_openai(choice: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
     msg = choice["message"]
     content: list[dict[str, Any]] = []
+    if msg.get("refusal"):
+        return [{"type": "text", "text": msg["refusal"]}], "refusal"
     if msg.get("content"):
         content.append({"type": "text", "text": msg["content"]})
     for call in msg.get("tool_calls") or []:

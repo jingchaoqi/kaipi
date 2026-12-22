@@ -79,14 +79,14 @@ def from_candidate(data: dict[str, Any], seq: int) -> tuple[list[dict[str, Any]]
         if part.get("thoughtSignature"):
             block["signature"] = part["thoughtSignature"]
         content.append(block)
-    if calls:
-        return content, "tool_use"
+    if (data.get("promptFeedback") or {}).get("blockReason"):
+        return content, "refusal"
     reason = cand.get("finishReason", "STOP")
     if reason == "MAX_TOKENS":
         return content, "max_tokens"
     if reason in ("SAFETY", "RECITATION", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII"):
         return content, "refusal"
-    return content, "end_turn"
+    return content, "tool_use" if calls else "end_turn"
 
 
 def usage_from(u: dict[str, Any]) -> Usage:

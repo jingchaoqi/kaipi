@@ -375,7 +375,7 @@ def test_fifo_across_turns_keeps_unsent_draft_and_attachment(
 
 @pytest.mark.parametrize("explore", [False, True])
 @pytest.mark.parametrize("action", ["continue", "retry"])
-@pytest.mark.parametrize("failure", ["network", "escape"])
+@pytest.mark.parametrize("failure", ["network", "escape", "max_tokens"])
 def test_failure_pauses_then_resumes_without_failed_context(
     session: core.Session,
     monkeypatch: pytest.MonkeyPatch,
@@ -395,6 +395,8 @@ def test_failure_pauses_then_resumes_without_failed_context(
                     raise RuntimeError("test input timed out")
                 if failure == "network":
                     raise RuntimeError("offline")
+                if failure == "max_tokens":
+                    return Reply(content=[], stop_reason=failure)
                 raise KeyboardInterrupt  # a cancellable provider/tool observes Esc
             return super().complete(system, messages, points)
 

@@ -204,10 +204,10 @@ def run_turn(
             for b in reply.content:
                 if b.get("type") == "text" and b["text"].strip():
                     hook("text", b["text"])
+            if reply.stop_reason in ("max_tokens", "refusal"):
+                raise Failed(reply.stop_reason)
             calls = [b for b in reply.content if b.get("type") == "tool_use"]
             if reply.stop_reason != "tool_use" or not calls:
-                if reply.stop_reason in ("max_tokens", "refusal"):
-                    hook("stop", reply.stop_reason)
                 break
             results: list[dict[str, Any]] = []
             if exploration and not dirty:
@@ -227,7 +227,13 @@ def run_turn(
                 results.append({"type": "text", "text": guard.WARNING})
             payload.append({"role": "user", "content": results})
         else:
-            hook("stop", "max_steps")
+            if stop.is_set():
+                raise abort()
+            raise Failed("max_steps")
+    except Failed as err:
+        abort()
+        hook("stop", str(err))
+        raise
     except Interrupted:  # the user's own stop, already recorded: it is not a failure
         raise
     except KeyboardInterrupt:  # Ctrl-C, which can land in the middle of a model call

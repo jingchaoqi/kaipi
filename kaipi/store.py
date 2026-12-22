@@ -7,7 +7,7 @@ import json
 import re
 from pathlib import Path
 
-from pydantic import BaseModel, Field, TypeAdapter
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from kaipi.model import (
     Compacted,
@@ -162,7 +162,7 @@ def dumps(ev: Event) -> str:
     return json.dumps(data, sort_keys=True, ensure_ascii=False)
 
 
-def loads(line: str) -> Event:
+def loads(line: str | bytes) -> Event:
     return _event_adapter.validate_json(line)
 
 
@@ -172,16 +172,49 @@ class Log:
     def __init__(self, path: Path) -> None:
         self.path = path
         self.events: list[Event] = []
+        self._tail: tuple[int, bytes] | None = None
         if path.exists():
-            with path.open(encoding="utf-8") as f:
-                self.events = [loads(line) for line in f if line.strip()]
+            with path.open("rb") as f:
+                for line in f:
+                    if not line.strip():
+                        continue
+                    if line.endswith(b"\n"):
+                        self.events.append(loads(line))
+                    else:
+                        self._read_tail(line, f.tell())
         self.state = fold(self.events)
+
+    def _read_tail(self, line: bytes, end: int) -> None:
+        """Defer repairs until append. A missing newline alone loses no event."""
+        try:
+            self.events.append(loads(line))
+        except ValidationError as err:
+            detail = err.errors(include_input=False)[0]
+            if not self.events or not line.lstrip().startswith(b"{"):
+                raise
+            if detail["type"] != "json_invalid" or not detail["ctx"]["error"].startswith("EOF "):
+                raise
+            self._tail = (end - len(line), line)
+        else:
+            self._tail = (end, b"")
 
     def append(self, ev: Event) -> None:
         ev.seq = self.state.next_seq
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.open("a", encoding="utf-8") as f:
-            f.write(dumps(ev) + "\n")
+        record = (dumps(ev) + "\n").encode()
+        with self.path.open("a+b") as f:
+            if self._tail is not None:
+                offset, tail = self._tail
+                size = f.tell()
+                f.seek(offset)
+                if size != offset + len(tail) or f.read() != tail:
+                    raise OSError("session log changed during recovery")
+                if tail:
+                    f.truncate(offset)
+                else:
+                    f.write(b"\n")
+                self._tail = None
+            f.write(record)
         self.events.append(ev)
         self.state = fold(self.events)
 

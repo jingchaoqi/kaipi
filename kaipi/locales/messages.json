@@ -207,6 +207,18 @@
     "zh": "生成标题",
     "en": "Naming"
   },
+  "max_steps": {
+    "zh": "已达到本轮执行步数上限",
+    "en": "The turn reached its step limit"
+  },
+  "max_tokens": {
+    "zh": "模型输出达到长度上限，回复已截断",
+    "en": "The model reached its output limit and the reply was cut short"
+  },
+  "refusal": {
+    "zh": "模型拒绝了本次请求",
+    "en": "The model declined the request"
+  },
   "{RED}这一轮没能完成：{err}{RESET}": {
     "zh": "{RED}这一轮没能完成：{err}{RESET}",
     "en": "{RED}This turn could not finish: {err}{RESET}"

@@ -82,7 +82,7 @@ def to_items(messages: list[Message]) -> list[dict[str, Any]]:
 
 def from_output(data: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
     content: list[dict[str, Any]] = []
-    calls = False
+    calls = refused = False
     for item in data.get("output", []):
         t = item.get("type")
         if t == "reasoning":
@@ -92,6 +92,7 @@ def from_output(data: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
                 if part.get("type") == "output_text":
                     content.append({"type": "text", "text": part["text"]})
                 elif part.get("type") == "refusal":
+                    refused = True
                     content.append({"type": "text", "text": part.get("refusal", "")})
         elif t == "function_call":
             calls = True
@@ -102,10 +103,12 @@ def from_output(data: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
             content.append(
                 {"type": "tool_use", "id": item["call_id"], "name": item["name"], "input": args}
             )
-    if calls:
-        return content, "tool_use"
     reason = (data.get("incomplete_details") or {}).get("reason")
-    return content, "max_tokens" if reason == "max_output_tokens" else "end_turn"
+    if refused or reason == "content_filter":
+        return content, "refusal"
+    if reason == "max_output_tokens":
+        return content, "max_tokens"
+    return content, "tool_use" if calls else "end_turn"
 
 
 def usage_from(u: dict[str, Any]) -> Usage:

@@ -151,8 +151,6 @@ def print_hook(kind: str, t: str, *, emit: Callable[[str], None] = typer.echo) -
         emit(preview(t))
     elif kind == "guard":
         emit(tr("{RED}探索期间检测到工作区变化，请检查 git status。{RESET}", RED=RED, RESET=RESET))
-    elif kind == "stop":
-        emit(f"{RED}stopped: {t}{RESET}")
     elif kind == "wait":
         emit(f"{DIM}⏳ {t}{RESET}")
     elif kind == "ledger":
@@ -234,7 +232,7 @@ def after_failure(
 ) -> None:
     """A provider that refused ends the turn like a stop does: the node is aborted, the
     tokens it burned are billed, and the cursor is back on the parent to try again."""
-    emit(tr("{RED}这一轮没能完成：{err}{RESET}", RED=RED, err=err, RESET=RESET))
+    emit(tr("{RED}这一轮没能完成：{err}{RESET}", RED=RED, err=tr(str(err)), RESET=RESET))
     emit(
         tr(
             "{DIM}已花掉的 token 记在账上；下一句从 {v1} 重新长出兄弟节点{RESET}",

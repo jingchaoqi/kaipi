@@ -7,6 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from kaipi import cli, context, core, providers
+from kaipi.model import SessionRenamed
 from kaipi.store import Log
 from tests.test_cli import Echo
 
@@ -60,10 +61,51 @@ def test_old_session_remains_readable_and_append_only(
         assert reopened.log.state.nodes[old_id].model_dump() == node
 
 
-def test_unknown_event_does_not_discard_history(tmp_path: Path) -> None:
+@pytest.mark.parametrize("cut", [1, 2, 4, 5, 12])
+def test_recover_interrupted_append(tmp_path: Path, cut: int) -> None:
     path = tmp_path / "session.jsonl"
-    raw = b'{"type":"session_renamed","name":"old"}\n{"type":"unknown_event"}\n'
+    log = Log(path)
+    log.append(SessionRenamed(name="old"))
+    prefix = path.read_bytes()
+    raw = prefix + '{"type":"session_renamed","seq":1,"name":"中文"}\n'.encode()[:-cut]
+    path.write_bytes(raw)
+
+    restored = Log(path)
+    assert restored.state.name == ("中文" if cut == 1 else "old")
+    assert path.read_bytes() == raw
+    restored.append(SessionRenamed(name="new"))
+    assert path.read_bytes().startswith(raw + b"\n" if cut == 1 else prefix)
+    reopened = Log(path)
+    assert reopened.state.name == "new"
+    assert [e.seq for e in reopened.events] == ([0, 1, 2] if cut == 1 else [0, 1])
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        b'{"type":"unknown_event"}\n',
+        b'{"type":"unknown_event"}',
+        b'{"type":"session_renamed"}',
+        b'{"type":\n',
+        b'{"type":\n{}',
+        b"broken",
+    ],
+)
+def test_invalid_event_does_not_discard_history(tmp_path: Path, tail: bytes) -> None:
+    path = tmp_path / "session.jsonl"
+    raw = b'{"type":"session_renamed","name":"old"}\n' + tail
     path.write_bytes(raw)
     with pytest.raises(ValidationError):
         Log(path)
+    assert path.read_bytes() == raw
+
+
+def test_recovery_does_not_truncate_a_later_append(tmp_path: Path) -> None:
+    path = tmp_path / "session.jsonl"
+    path.write_bytes(b'{"type":"session_renamed","name":"old"}\n{"type":')
+    log = Log(path)
+    raw = path.read_bytes() + b'"session_renamed","name":"new"}\n'
+    path.write_bytes(raw)
+    with pytest.raises(OSError, match="changed"):
+        log.append(SessionRenamed(name="overwrite"))
     assert path.read_bytes() == raw

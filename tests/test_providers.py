@@ -11,7 +11,7 @@ from kaipi import providers
 from kaipi.model import Message, Usage
 from kaipi.providers import gemini, openai_responses
 from kaipi.providers.gemini import GeminiProvider
-from kaipi.providers.openai_compat import OpenAICompatProvider
+from kaipi.providers.openai_compat import OpenAICompatProvider, from_openai
 from kaipi.providers.openai_responses import OpenAIResponsesProvider
 
 MSGS: list[Message] = [
@@ -186,6 +186,22 @@ def test_responses_stop_reasons() -> None:
         }
     )
     assert content == [{"type": "text", "text": "hi"}] and stop == "max_tokens"
+
+
+def test_refusals_and_output_limits_override_tool_calls() -> None:
+    call = {"type": "function_call", "name": "bash", "call_id": "c1", "arguments": "{"}
+    for reason, stop in [("max_output_tokens", "max_tokens"), ("content_filter", "refusal")]:
+        data = {"output": [call], "incomplete_details": {"reason": reason}}
+        assert openai_responses.from_output(data)[1] == stop
+    refusal = {"type": "message", "content": [{"type": "refusal", "refusal": "no"}]}
+    expected = ([{"type": "text", "text": "no"}], "refusal")
+    assert openai_responses.from_output({"output": [refusal]}) == expected
+    assert from_openai({"message": {"refusal": "no"}, "finish_reason": "stop"}) == expected
+
+    parts = [{"functionCall": {"name": "bash"}}]
+    candidate = {"content": {"parts": parts}, "finishReason": "MAX_TOKENS"}
+    assert gemini.from_candidate({"candidates": [candidate]}, 1)[1] == "max_tokens"
+    assert gemini.from_candidate({"promptFeedback": {"blockReason": "SAFETY"}}, 1)[1] == "refusal"
 
 
 # --- Gemini --------------------------------------------------------------------------

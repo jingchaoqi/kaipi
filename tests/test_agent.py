@@ -194,33 +194,29 @@ def test_core_completes_and_reloads_history_after_invalid_command_output(tmp_pat
     assert provider.requests[2][0][:4] == node.payload
 
 
-def test_max_steps_and_refusal(log: Log, tmp_path: Path) -> None:
+@pytest.mark.parametrize("reason", ["max_steps", "max_tokens", "refusal"])
+def test_unfinished_turn_is_aborted(log: Log, tmp_path: Path, reason: str) -> None:
     seen: list[tuple[str, str]] = []
-    p = FakeProvider([call("t1", "true"), call("t2", "true"), call("t3", "true")])
-    agent.run_turn(
-        log,
-        p,
-        None,
-        [],
-        "loop",
-        exploration=False,
-        cwd=tmp_path,
-        max_steps=2,
-        hook=lambda k, t: seen.append((k, t)),
-    )
-    assert ("stop", "max_steps") in seen
-    p2 = FakeProvider([text("no", stop="refusal")])
-    agent.run_turn(
-        log,
-        p2,
-        None,
-        [],
-        "x",
-        exploration=False,
-        cwd=tmp_path,
-        hook=lambda k, t: seen.append((k, t)),
-    )
-    assert ("stop", "refusal") in seen
+    last = call("t2", "touch executed")
+    if reason != "max_steps":
+        last.stop_reason = reason
+    with pytest.raises(agent.Failed, match=reason):
+        agent.run_turn(
+            log,
+            FakeProvider([call("t1", "true"), last]),
+            None,
+            [],
+            "loop",
+            exploration=False,
+            cwd=tmp_path,
+            max_steps=2,
+            hook=lambda k, t: seen.append((k, t)),
+        )
+    assert seen[-1] == ("stop", reason)
+    assert (tmp_path / "executed").exists() == (reason == "max_steps")
+    (dead,) = Log(log.path).state.nodes.values()
+    assert dead.status == "aborted" and dead.usage.output == 10
+    assert dead.payload[3]["content"] == last.content
 
 
 def test_a_stop_prevents_the_commands_of_the_reply_it_arrived_during(

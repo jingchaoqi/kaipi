@@ -23,7 +23,7 @@ shown, stored or sent to the model. Exit codes, timeouts, user stops and process
 cleanup retain their existing behaviour.
 
 Status: `live` (part of context), `archived` (out of context, reversible; archiving a
-subtree is one atomic operation), `aborted` (the user stopped the turn: out of context
+subtree is one atomic operation), `aborted` (the turn stopped or failed: out of context
 for good, still billed), `tombstone` (permanent; one line remains).
 
 Restore the highest archived ancestor first. Restoring a descendant alone is
@@ -31,7 +31,10 @@ rejected before any change. When replaying older logs with a partial restore,
 descendants stay archived until that ancestor is restored. The log is untouched.
 
 A node that was started and neither completed nor aborted - a crash, a kill -9 - folds to
-`tombstone`: there are no half-frozen payloads.
+`tombstone`: there are no half-frozen payloads. If a write ends mid-JSON after a
+valid event, replay ignores only that unterminated fragment. The next append removes
+the fragment after checking it is unchanged. A complete event missing its final
+newline is kept. Malformed records and unknown event types still fail validation.
 
 ### 1.0 User attachments
 
@@ -99,10 +102,10 @@ five times and never more than a minute at a stretch - announcing each wait, bec
 difference between slow and hung is the only thing the user cannot see. Esc still works
 during a wait.
 
-Anything else the provider does - a 401, a dead network, an expired key - ends the turn
-the way a stop does: the node becomes `aborted`, so the tokens it already burned stay on
-the bill, the cursor moves back to the parent, and the CLI prints one sentence. A
-provider must never be able to take a session down with it.
+Provider errors, explicit refusals, output truncation and exhausting the step limit
+end the turn as `aborted`. Refused or truncated replies never run tool calls. The
+partial payload stays visible and billed, the cursor returns to the parent, and the
+CLI pauses pending messages and offers `/retry`.
 
 ### 1.3 Retrying the latest turn
 
