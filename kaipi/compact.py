@@ -31,11 +31,11 @@ class _Handoff(BaseModel):
     next: str
 
 
-def truncate(s: str, limit: int = MAX_TOOL_OUTPUT) -> str:
-    if len(s) <= limit:
+def truncate(s: str, limit: int = MAX_TOOL_OUTPUT, *, omitted: int = 0) -> str:
+    if len(s) + omitted <= limit:
         return s
     half = limit // 2
-    return f"{s[:half]}\n[kaipi: {len(s) - limit} chars omitted]\n{s[-half:]}"
+    return f"{s[:half]}\n[kaipi: {len(s) + omitted - limit} chars omitted]\n{s[-half:]}"
 
 
 def _transcript(messages: list[Message]) -> str:

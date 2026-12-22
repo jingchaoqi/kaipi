@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 import re
 import tomllib
+from collections.abc import Iterable, Iterator
+from itertools import chain
 from pathlib import Path
 from typing import Any, Literal, Protocol
 from urllib.parse import urlparse
@@ -233,15 +235,36 @@ def agent_env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k not in KEY_ENVS}
 
 
-def redact(text: str) -> str:
-    """Every key kaipi knows - saved by `/provider` or exported - replaced before a command's
-    output reaches the session log or the model. There is no sandbox, so a command can still
-    read auth.toml; this is what stops it handing the key back."""
+REDACTED = "[kaipi: API key redacted]"
+
+
+def redaction_keys() -> list[str]:
+    """Snapshot saved, exported and active keys, replacing longer keys first."""
     keys = {cfg.get("api_key", "") for cfg in auth().get("providers", {}).values()}
     keys |= {os.environ.get(n, "") for n in KEY_ENVS} | KEYS_IN_USE
-    for k in sorted((k for k in keys if len(k) >= 12), key=len, reverse=True):
-        text = text.replace(k, "[kaipi: API key redacted]")
+    return sorted((k for k in keys if len(k) >= 12), key=len, reverse=True)
+
+
+def redact(text: str) -> str:
+    for key in redaction_keys():
+        text = text.replace(key, REDACTED)
     return text
+
+
+def redact_chunks(chunks: Iterable[str], keys: list[str]) -> Iterator[str]:
+    """Apply the same ordered replacements as redact(), even across read boundaries."""
+    pending = dict.fromkeys(keys, "")
+    for chunk in chain(chunks, (None,)):  # flush all pending suffixes at EOF
+        text = chunk or ""
+        for key, prefix in pending.items():
+            parts = (prefix + text).split(key)
+            if chunk is not None:
+                # Only the unmatched suffix after the last complete match can span reads.
+                tail = parts[-1]
+                cut = max(0, len(tail) - len(key) + 1)
+                parts[-1], pending[key] = tail[:cut], tail[cut:]
+            text = REDACTED.join(parts)
+        yield text
 
 
 def active_model() -> str:

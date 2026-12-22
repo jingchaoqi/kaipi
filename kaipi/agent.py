@@ -9,8 +9,9 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from kaipi import compact, context, guard
 from kaipi.compact import MAX_TOOL_OUTPUT as MAX_TOOL_OUTPUT
@@ -26,7 +27,7 @@ from kaipi.model import (
     Usage,
     new_id,
 )
-from kaipi.providers import Provider, RateLimited, Reply, agent_env, redact
+from kaipi.providers import Provider, RateLimited, Reply, agent_env, redact_chunks, redaction_keys
 from kaipi.store import Log
 
 MAX_STEPS = 30
@@ -52,9 +53,22 @@ class Interrupted(Exception):
         self.node_id, self.usage = node_id, usage
 
 
+def _read_output(pipe: IO[str], keys: list[str]) -> tuple[str, int]:
+    """Keep each pipe's ends until we know how much of each fits in the combined result."""
+    text, omitted = "", 0
+    half = MAX_TOOL_OUTPUT // 2
+    for chunk in redact_chunks(iter(lambda: pipe.read(64 * 1024), ""), keys):
+        text += chunk
+        if len(text) > MAX_TOOL_OUTPUT:
+            omitted += len(text) - MAX_TOOL_OUTPUT
+            text = text[:half] + text[-half:]
+    return text, omitted
+
+
 def run_bash(cmd: str, cwd: Path, timeout: int = 300, stop: threading.Event | None = None) -> str:
     """The command runs in its own process group, so a stop kills the whole command rather
     than just the shell: pressing Esc during a 30-second test run has to end it now."""
+    keys = redaction_keys()
     p = subprocess.Popen(
         cmd,
         shell=True,
@@ -68,31 +82,39 @@ def run_bash(cmd: str, cwd: Path, timeout: int = 300, stop: threading.Event | No
         start_new_session=True,
     )
     deadline, note = time.monotonic() + timeout, ""
-    while True:
+    with p, ThreadPoolExecutor(max_workers=2) as readers:
         try:
-            out, err = p.communicate(timeout=0.1)
-            break
-        except subprocess.TimeoutExpired:
-            if stop is not None and stop.is_set():
-                note = "\n[kaipi: stopped by the user]"
-            elif time.monotonic() > deadline:
-                note = f"\n[kaipi: command timed out after {timeout}s]"
-            else:
-                continue
-            _kill(p)
-            out, err = p.communicate()
-            break
+            assert p.stdout is not None and p.stderr is not None
+            stdout = readers.submit(_read_output, p.stdout, keys)
+            stderr = readers.submit(_read_output, p.stderr, keys)
+            while True:
+                done, pending = wait((stdout, stderr), timeout=0.1)
+                for reader in done:
+                    reader.result()  # propagate a read error before the other pipe can stall
+                if not pending:
+                    try:
+                        p.wait(timeout=0.1)  # the command may close both pipes early
+                        break
+                    except subprocess.TimeoutExpired:
+                        pass
+                if stop is not None and stop.is_set():
+                    note = "\n[kaipi: stopped by the user]"
+                elif time.monotonic() > deadline:
+                    note = f"\n[kaipi: command timed out after {timeout}s]"
+                else:
+                    continue
+                _kill(p)
+                break
         except BaseException:
-            # Ctrl-C included: the command is in its own process group, so nothing else
-            # will ever kill it. Leaving a `npm run dev` or a test suite running forever
-            # is not an acceptable way to exit.
+            # Kill before joining the readers, or a child holding a pipe can block Ctrl-C.
             _kill(p)
-            p.communicate()
             raise
+    out, skipped_out = stdout.result()
+    err, skipped_err = stderr.result()
     text = out + (("\n" + err) if err else "")
     if p.returncode and not note:
         text += f"\n[exit {p.returncode}]"
-    return truncate(redact(text or "(no output)") + note)  # redact first: a cut key is a leak
+    return truncate((text or "(no output)") + note, omitted=skipped_out + skipped_err)
 
 
 def _kill(p: subprocess.Popen[str]) -> None:

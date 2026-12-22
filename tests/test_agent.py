@@ -6,11 +6,12 @@ import signal
 import subprocess
 import threading
 import time
+import tracemalloc
 from pathlib import Path
 
 import pytest
 
-from kaipi import agent, context, core, graph, guard, summarize
+from kaipi import agent, context, core, graph, guard, providers, summarize
 from kaipi.model import Message, ReferenceEdge, SummaryGenerated, Usage
 from kaipi.providers import Reply
 from kaipi.providers.openai_compat import from_openai, to_openai, usage_from
@@ -166,6 +167,41 @@ def test_invalid_output_is_still_redacted_and_truncated(
     assert out.endswith("[kaipi: API key redacted]�")
     assert "chars omitted]" in out
     assert len(out) < agent.MAX_TOOL_OUTPUT + 100
+
+
+def test_large_command_output_is_bounded(tmp_path: Path) -> None:
+    # stderr fills before stdout closes. Reading the pipes sequentially would deadlock.
+    size = 4 * 1024 * 1024
+    cmd = (
+        f"printf start; head -c {size} /dev/zero >&2; "
+        f"head -c {size} /dev/zero; printf end >&2; exit 7"
+    )
+    tracemalloc.start()
+    try:
+        result = agent.run_bash(cmd, tmp_path, timeout=10)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < size, "the parent buffered a whole pipe"
+    head, tail = "start", "end\n[exit 7]"
+    omitted = 2 * size + len(head) + 1 + len(tail) - agent.MAX_TOOL_OUTPUT
+    assert result == head.ljust(8000, "\0") + f"\n[kaipi: {omitted} chars omitted]\n" + tail.rjust(
+        8000, "\0"
+    )
+
+
+@pytest.mark.parametrize("stderr", [False, True])
+def test_output_boundaries_match_whole_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stderr: bool
+) -> None:
+    secret = "sk-0123456789abcdef"
+    monkeypatch.setenv("OPENAI_API_KEY", secret)
+    # A key crosses the retained head, another crosses a 64 KiB read in the retained tail.
+    data = ("x" * 7996 + secret).ljust(65530, "y") + secret + "中文\r\n"
+    (tmp_path / "output").write_bytes(data.encode() + b"\xff")
+    result = agent.run_bash("cat output" + (" >&2" if stderr else ""), tmp_path)
+    expected = ("\n" if stderr else "") + data.replace("\r\n", "\n") + "�"
+    assert result == agent.truncate(providers.redact(expected))
 
 
 def test_core_completes_and_reloads_history_after_invalid_command_output(tmp_path: Path) -> None:
