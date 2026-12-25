@@ -591,7 +591,7 @@ def _events_from_gemini(contents: list[dict[str, Any]]) -> list[Event]:
     return out
 
 
-# --- SSE: the Anthropic provider streams, so the mock must too -------------------------
+# --- Streaming responses ---------------------------------------------------------------
 
 
 def sse_events(msg: dict[str, Any]) -> list[str]:
@@ -656,6 +656,13 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _stream(self, packets: list[dict[str, Any]]) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        for packet in packets:
+            self.wfile.write(f"data: {json.dumps(packet)}\n\n".encode())
+
     def do_POST(self) -> None:  # noqa: N802
         api = self.server.api
         n = int(self.headers.get("Content-Length") or 0)
@@ -684,11 +691,30 @@ class Handler(BaseHTTPRequestHandler):
                 elif path == "/v1/messages/count_tokens":
                     self._send({"input_tokens": tokens(json.dumps(body, ensure_ascii=False))})
                 elif path == "/v1/responses":
-                    self._send(api.openai_responses(body))
+                    reply = api.openai_responses(body)
+                    if not body.get("stream"):
+                        return self._send(reply)
+                    packets = [
+                        {"type": "response.output_text.delta", "delta": part["text"]}
+                        for item in reply["output"]
+                        for part in item.get("content", [])
+                        if part.get("type") == "output_text"
+                    ]
+                    self._stream([*packets, {"type": "response.completed", "response": reply}])
                 elif path == "/chat/completions" or path == "/v1/chat/completions":
-                    self._send(api.openai_chat(body))
-                elif m := re.match(r"/(?:v1beta/)?models/([^:]+):generateContent", path):
-                    self._send(api.gemini(m.group(1), body))
+                    reply = api.openai_chat(body)
+                    if not body.get("stream"):
+                        return self._send(reply)
+                    choice = reply["choices"][0]
+                    choice["delta"] = choice.pop("message")
+                    self._stream([{"choices": [choice]}, {"choices": [], "usage": reply["usage"]}])
+                elif m := re.match(
+                    r"/(?:v1beta/)?models/([^:]+):(?:generateContent|streamGenerateContent)", path
+                ):
+                    reply = api.gemini(m.group(1), body)
+                    if path.endswith(":streamGenerateContent"):
+                        return self._stream([reply])
+                    self._send(reply)
                 elif m := re.match(r"/(?:v1beta/)?models/([^:]+):countTokens", path):
                     self._send(api.count_tokens(body))
                 else:

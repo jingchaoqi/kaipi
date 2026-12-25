@@ -305,3 +305,79 @@ def test_resume_slash_routes_to_keyboard_menu(
         pipe.send_text("\x1b[A\r")
         assert cli.slash(session, views.parse_slash("/resume"))
     assert session.log.path == new
+
+
+@pytest.mark.parametrize("contents", [b'{"secret":"broken"}\n', b"\xff\n", b""])
+def test_unreadable_session_is_isolated(session: core.Session, contents: bytes) -> None:
+    nid, _ = core.run_input(session, "keep")
+    good = session.log.path
+    broken = good.with_name("unreadable.jsonl")
+    broken.write_bytes(contents)
+    fresh = core.Session(session.cwd, new=True)
+    rows = dict(views.session_rows(session.cwd))
+    assert good in rows and "无法读取" in rows[broken] and "secret" not in rows[broken]
+    assert fresh.resume(good.stem)
+    with pytest.raises(ValueError, match="unreadable.jsonl"):
+        fresh.resume(broken.stem)
+    assert fresh.log.path == good and fresh.leaf == nid
+    with pytest.raises(ValueError, match="unreadable.jsonl"):
+        core.Session(session.cwd, resume=broken.stem)
+    assert broken.read_bytes() == contents
+
+
+def test_empty_session_with_incomplete_tail_survives_cleanup(session: core.Session) -> None:
+    path = session.log.path
+    original = path.read_bytes() + b'{"type":"node_cre'
+    path.write_bytes(original)
+    core.Session(session.cwd, new=True)
+    assert path.read_bytes() == original
+
+
+def test_invalid_message_in_otherwise_valid_session(session: core.Session) -> None:
+    import json
+
+    core.run_input(session, "first")
+    lines = session.log.path.read_text().splitlines()
+    damaged = session.log.path.with_name("damaged.jsonl")
+    with damaged.open("w") as file:
+        for line in lines:
+            event = json.loads(line)
+            if event["type"] == "node_completed":
+                event["payload"] = [{}]
+            print(json.dumps(event), file=file)
+    assert "无法读取" in dict(views.session_rows(session.cwd))[damaged]
+    with pytest.raises(ValueError):
+        session.resume(damaged.stem)
+    assert session.name(session.leaf) == "N1"
+
+
+def test_bad_reply_cannot_poison_previous_history(session: core.Session) -> None:
+    from kaipi import agent
+    from tests.test_agent import FakeProvider
+
+    good, _ = core.run_input(session, "first")
+    session._provider = FakeProvider(
+        [
+            Reply(
+                content=[{"type": "text", "text": ["wrong shape"]}],
+                stop_reason="end_turn",
+                usage=Usage(output=10),
+            )
+        ]
+    )
+    with pytest.raises(agent.Failed):
+        core.run_input(session, "second")
+    reopened = core.Session(session.cwd)
+    assert reopened.leaf == good and reopened.retry_node().usage.output == 10
+
+    # Old clients could already have written this shape to an aborted node.
+    import json
+
+    path = session.log.path
+    events = [json.loads(line) for line in path.read_text().splitlines()]
+    events[-1]["payload"].append({"role": "assistant", "content": [{"type": "text", "text": []}]})
+    path.write_text("".join(json.dumps(e) + "\n" for e in events))
+    original = path.read_bytes()
+    reopened = core.Session(session.cwd)
+    assert reopened.leaf == good and reopened.can_retry
+    assert path.read_bytes() == original

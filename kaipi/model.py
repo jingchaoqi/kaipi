@@ -22,6 +22,23 @@ def blocks(content: Any) -> list[dict[str, Any]]:
     return [{"type": "text", "text": content}] if isinstance(content, str) else list(content)
 
 
+def valid_message(message: Message) -> bool:
+    """Check the common replay fields without restricting provider-specific blocks."""
+    content = message.get("content")
+    if message.get("role") not in ("user", "assistant"):
+        return False
+    if isinstance(content, str):
+        return True
+    return isinstance(content, list) and all(
+        isinstance(b, dict)
+        and isinstance(b.get("type"), str)
+        and b["type"]
+        and (b["type"] != "text" or isinstance(b.get("text"), str))
+        and (b["type"] != "tool_use" or isinstance(b.get("input"), dict))
+        for b in content
+    )
+
+
 def texts(content: Any) -> list[str]:
     return [b["text"] for b in blocks(content) if b.get("type") == "text"]
 

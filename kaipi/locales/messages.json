@@ -263,13 +263,13 @@
     "zh": "跳转到节点；不带参数打开会话树导航",
     "en": "Go to a node; without arguments, open the tree navigator"
   },
-  "<节点id> [--depth leaf|leaf+summary|branch] [--with-tool <id>...]": {
-    "zh": "<节点id> [--depth leaf|leaf+summary|branch] [--with-tool <id>...]",
-    "en": "<node-id> [--depth leaf|leaf+summary|branch] [--with-tool <id>...]"
+  "[节点id] [--depth leaf|leaf+summary|branch] [--with-tool <id>...]": {
+    "zh": "[节点id] [--depth leaf|leaf+summary|branch] [--with-tool <id>...]",
+    "en": "[node-id] [--depth leaf|leaf+summary|branch] [--with-tool <id>...]"
   },
-  "把那个节点嫁接进下一句输入，只搬结论": {
-    "zh": "把那个节点嫁接进下一句输入，只搬结论",
-    "en": "Graft a node's conclusion into the next message"
+  "选择节点，把结论嫁接到下一条消息": {
+    "zh": "选择节点，把结论嫁接到下一条消息",
+    "en": "Choose a node to graft its conclusion into the next message"
   },
   "<节点id>": {
     "zh": "<节点id>",
@@ -1522,5 +1522,53 @@
   "已重新启用当前路径的压缩": {
     "zh": "已重新启用当前路径的压缩",
     "en": "Compaction re-enabled on this path"
+  },
+  "无法读取会话 {file}，原文件已保留": {
+    "zh": "无法读取会话 {file}，原文件已保留",
+    "en": "Cannot read session {file}. The original file has been preserved."
+  },
+  "没有可嫁接的其他节点": {
+    "zh": "没有可嫁接的其他节点",
+    "en": "No other nodes available to graft"
+  },
+  "已在当前路径或待嫁接列表中": {
+    "zh": "已在当前路径或待嫁接列表中",
+    "en": "Already on this path or queued for grafting"
+  },
+  "嫁接到下一条消息，当前位置不变": {
+    "zh": "嫁接到下一条消息，当前位置不变",
+    "en": "Graft into the next message without moving the cursor"
+  },
+  "会话树 · 选择嫁接来源": {
+    "zh": "会话树 · 选择嫁接来源",
+    "en": "Session tree · Choose a graft source"
+  },
+  "嫁接": {
+    "zh": "嫁接",
+    "en": "Graft"
+  },
+  "被限流": {
+    "zh": "被限流",
+    "en": "Rate limited"
+  },
+  "网络或服务暂时不可用": {
+    "zh": "网络或服务暂时不可用",
+    "en": "Network or service temporarily unavailable"
+  },
+  "{reason}，{delay:.0f} 秒后重试（第 {n}/{total} 次）": {
+    "zh": "{reason}，{delay:.0f} 秒后重试（第 {n}/{total} 次）",
+    "en": "{reason}. Retrying in {delay:.0f}s ({n}/{total})"
+  },
+  "模型回复中断，未执行未完成的命令": {
+    "zh": "模型回复中断，未执行未完成的命令",
+    "en": "Model stream interrupted. No partial commands were executed."
+  },
+  "模型返回了无效的工具调用": {
+    "zh": "模型返回了无效的工具调用",
+    "en": "The model returned an invalid tool call"
+  },
+  "模型返回了无效的消息": {
+    "zh": "模型返回了无效的消息",
+    "en": "The model returned an invalid message."
   }
 }

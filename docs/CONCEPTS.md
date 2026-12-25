@@ -81,18 +81,21 @@ macros are never executed.
 
 ### 1.1 Interrupting a turn
 
-Esc or `Session.stop()` requests a stop at the next step boundary. A running command
-is killed along with its process group. If a model request is in flight, its late
-reply is recorded and billed on the aborted node before any text or tool calls
-from that reply can be delivered.
+Esc or `Session.stop()` cancels in-flight model I/O on all four built-in protocols,
+including DNS resolution, the wait for headers, streaming, summary generation and
+retry delays. A pending OS lookup may finish in the background without sending a request.
+A running command is killed along with its process group. Only text received so far
+and usage actually reported by the provider can be retained for an interrupted stream.
+A vendor may still charge for unreported work. A late reply from a synchronous
+provider is recorded and billed without publishing it or executing its tools.
+Cancelling optional title generation leaves the finished turn intact.
 
 What the model produced after the user's last input - its text, its tool calls, their
 output - is **discarded from context**: an `aborted` node is never assembled into another
 request. The log retains its payload and the tree marks the node
 `[已废弃 · 不进上下文]`.
 
-Two things follow. The tokens it burned **are** billed - they were really spent, and a
-ledger that hid them would be lying. And the cursor moves back to the node's **parent**,
+Reported tokens **are** billed. The cursor moves back to the node's **parent**,
 so the next input opens a *sibling*: you retry from where you were, not from the wreck.
 
 ### 1.2 A turn the provider ended
@@ -104,7 +107,15 @@ five times and never more than a minute at a stretch - announcing each wait, bec
 difference between slow and hung is the only thing the user cannot see. Esc still works
 during a wait.
 
-Provider errors, explicit refusals, output truncation and exhausting the step limit
+Before the first response event, a timeout, connection failure or HTTP 408, 500,
+502, 503 or 504 can retry the current model request twice, after one and two seconds.
+All retries share the same turn and do not rerun earlier commands. A broken stream
+after delivery has started aborts the turn. Adapter and callback errors propagate
+to the turn handler with their original diagnostics. Only a recognised successful
+finish can complete a turn. Tool execution requires an explicit tool finish and a
+whole batch of complete bash calls with IDs, valid JSON and string commands.
+
+Unrecoverable provider errors, explicit refusals, output truncation and exhausting the step limit
 end the turn as `aborted`. Refused or truncated replies never run tool calls. The
 partial payload stays visible and billed, the cursor returns to the parent, and the
 CLI pauses pending messages and offers `/retry`.
@@ -123,6 +134,8 @@ question. Retry creates a sibling under the original parent, never appends to or
 the old payload. Only the parent's live lineage and the original input/graft snapshots
 enter the new request; old replies, tool results and errors are excluded. Attachments
 are not re-read or parsed, and materialised grafts are not summarised again.
+Cancelling a graft summary preserves the original `leaf+summary` selection for
+retry. Reported usage is billed, but a cancelled summary is never cached.
 
 An exploration retry leaves the trunk in place. A successful trunk retry pins the new
 node as trunk; failure leaves the previous valid trunk in place. The cursor follows the
@@ -156,7 +169,8 @@ acyclic by construction. Depth:
 That is the only exception to "grafts carry conclusions, not transcripts".
 
 Grafting a node that is already in the current lineage is rejected.
-An incomplete or invalid `/graft` shows usage and leaves pending grafts unchanged.
+Bare `/graft` opens the source picker. Invalid arguments show usage and leave
+pending grafts unchanged.
 
 ## 3. Trunk and explorations
 
@@ -360,6 +374,13 @@ in-memory selection is restored; if replacement committed before an interruption
 committed selection is retained. Already appended events and filesystem work are not
 rolled back. A completed
 turn stays available in memory and in the log even if its final cursor save fails.
+Session discovery marks unreadable logs individually. New sessions skip them during
+empty-log cleanup. Explicitly opening an unreadable session reports the file name
+and leaves the active log and cursor untouched. Partial final lines retain their
+existing deferred repair on append. The agent validates model messages before
+logging them. Replay skips malformed messages in older aborted attempts while
+preserving the original file, the attempt and its usage.
+
 A corrupt cursor is preserved as `cursor.corrupt-<id>.json`; opening a session falls
 back to its trunk. This recovers history, but cannot reconstruct corrupt draft grafts.
 
@@ -372,7 +393,12 @@ This is terminal presentation only and never changes conversation data or model 
 
 On a tty, `kaipi/tui.py` uses prompt_toolkit to keep the input and status bar at
 the bottom while the agent's output scrolls above them. Esc stops the active turn.
-Piped sessions use a plain line loop.
+Core emits transient `text_delta` events for visible model text. The existing `text`
+events still carry whole blocks. Neither intermediate reasoning nor tool arguments
+are previews. The TUI renders the visible tail in a worker, carrying forward the
+opening fence and language of long code blocks. The tool summary or final answer
+replaces this preview above the editor. Piped sessions print chunks once.
+Only the assembled reply goes into the node. No preview events are persisted.
 The TUI alone owns a FIFO queue of up to three waiting questions (including `/explore`),
 excluding the active turn. Four reserved rows above the input show a descriptive header
 and up to three message previews (slash completion may reuse this space when empty).
@@ -535,19 +561,22 @@ compact result; errors remain visible, and `/inspect-context` keeps the exported
 `/explore`, `/new` and session exit retain their own lifecycle.
 Plain/piped commands continue to print ordinary output without alternate-screen controls.
 
-On a TTY, `/tree` and `/go` without arguments open one shared node navigator.
+On a TTY, `/tree`, `/go` and `/graft` without arguments share one node navigator.
 Tree connectors, node numbers, questions, current position and trunk labels are the
-primary rows. Token counts, cost, graft references and a question preview are shown
+primary rows. Token counts, cost, graft references and question/answer previews are shown
 for the highlighted node below the tree. Only live nodes are offered for jumping;
 archived and aborted nodes remain visible in static `kaipi tree` output.
 Up/Down follows tree row order; Left selects the parent; Right selects the remembered
 child, otherwise a trunk child, otherwise the newest child. Navigation clamps at
-boundaries and changes no session state. Enter applies the existing `go` operation,
-Esc/Ctrl-C cancels. The initial selection is the current node, kept visible in a
+boundaries and changes no session state. Esc/Ctrl-C cancels.
+For `/graft`, Enter stages a `leaf+summary` reference without moving the cursor.
+The picker starts at the first eligible source. Current ancestors, the cursor and
+already staged sources remain browsable but cannot be picked.
+For `/tree` and `/go`, Enter moves to the selection. The current node starts selected in a
 scrolling viewport of at most ten rows. Historical destinations are labelled as
 explorations; choosing one moves the conversation cursor, leaving files as they are.
 `kaipi tree` prints a static tree. In plain terminal mode `/tree` prints the tree and
-`/go` without arguments prints it and asks for a target.
+bare `/go` and `/graft` print it and ask for a target.
 
 While a CLI session is open, `.kaipi/lock.json` identifies the running process.
 Other CLI processes in the same directory can still run read-only commands.

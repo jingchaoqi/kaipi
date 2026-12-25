@@ -9,6 +9,7 @@ from typing import Any
 from kaipi.ledger import estimate_tokens
 from kaipi.model import Message, Usage, blocks, text_of
 from kaipi.providers import BASH_PARAMETERS, BASH_TOOL_DESCRIPTION, Reply, http, post_json
+from kaipi.providers.streaming import Request, events
 
 MAX_TOKENS = 16_000
 BASH_TOOL: dict[str, Any] = {
@@ -82,13 +83,18 @@ def from_openai(choice: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
         try:
             args = json.loads(call["function"]["arguments"] or "{}")
         except json.JSONDecodeError:
-            args = {"command": call["function"]["arguments"]}
+            if choice.get("finish_reason") == "tool_calls":
+                raise
+            args = {}
         content.append(
             {"type": "tool_use", "id": call["id"], "name": call["function"]["name"], "input": args}
         )
-    stop = {"tool_calls": "tool_use", "length": "max_tokens", "content_filter": "refusal"}.get(
-        choice.get("finish_reason") or "stop", "end_turn"
-    )
+    stop = {
+        "stop": "end_turn",
+        "tool_calls": "tool_use",
+        "length": "max_tokens",
+        "content_filter": "refusal",
+    }.get(choice.get("finish_reason") or "", "incomplete_stream")
     return content, stop
 
 
@@ -111,16 +117,61 @@ class OpenAICompatProvider:
         self.model = model
         self.client = http(base_url, {"Authorization": f"Bearer {api_key}"})
 
-    def complete(self, system: str, messages: list[Message], cache_points: list[int]) -> Reply:
-        body = {
+    def _body(self, system: str, messages: list[Message]) -> dict[str, Any]:
+        return {
             "model": self.model,
             "messages": to_openai(system, messages),
             "tools": [BASH_TOOL],
             "max_completion_tokens": self.max_output_tokens,
         }
-        data = post_json(self.client, "/chat/completions", body)
+
+    def complete(self, system: str, messages: list[Message], cache_points: list[int]) -> Reply:
+        return self._reply(
+            post_json(self.client, "/chat/completions", self._body(system, messages))
+        )
+
+    def _reply(self, data: dict[str, Any]) -> Reply:
         content, stop = from_openai(data["choices"][0])
         return Reply(content=content, stop_reason=stop, usage=usage_from(data.get("usage", {})))
+
+    async def stream(
+        self, system: str, messages: list[Message], cache_points: list[int], progress: Request
+    ) -> Reply:
+        body = self._body(system, messages)
+        body.update(stream=True, stream_options={"include_usage": True})
+        calls: dict[int, dict[str, Any]] = {}
+        reason = None
+        refused = False
+        async for data in events(self.client, "/chat/completions", body, progress):
+            if data.get("usage"):
+                progress.usage = usage_from(data["usage"])
+            if not data.get("choices"):
+                continue
+            choice = data["choices"][0]
+            if choice.get("error") or reason and (choice.get("delta") or "message" in choice):
+                return progress.partial()
+            if "message" in choice:
+                return self._reply(data)
+            reason = reason or choice.get("finish_reason")
+            delta = choice.get("delta") or {}
+            refused |= bool(delta.get("refusal"))
+            progress.delta(delta.get("content") or delta.get("refusal") or "")
+            for part in delta.get("tool_calls") or []:
+                call = calls.setdefault(
+                    part.get("index", 0), {"function": {"name": "", "arguments": ""}}
+                )
+                if part.get("id"):
+                    call["id"] = part["id"]
+                for key in ("name", "arguments"):
+                    call["function"][key] += (part.get("function") or {}).get(key) or ""
+        if not reason:
+            return progress.partial()
+        message = {
+            "refusal" if refused else "content": "".join(progress.parts),
+            "tool_calls": list(calls.values()),
+        }
+        content, stop = from_openai({"message": message, "finish_reason": reason})
+        return Reply(content=content, stop_reason=stop, usage=progress.usage)
 
     def count_tokens(self, text: str) -> int:
         return estimate_tokens(text)

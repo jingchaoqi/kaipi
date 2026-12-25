@@ -164,7 +164,20 @@ def run_input(
     stop: threading.Event | None = None,
     retry: bool = False,
 ) -> tuple[str, bool]:
+    streaming = False
+
     def emit(ev: core.Event) -> None:
+        nonlocal streaming
+        if hook is print_hook:
+            if ev.kind == "text_delta":
+                typer.echo(ev.text, nl=False)
+                streaming = True
+                return
+            if streaming:
+                if ev.kind == "text":
+                    return
+                typer.echo()
+                streaming = False
         rendered = views.event(s, ev)
         if rendered:
             hook(*rendered)
@@ -312,7 +325,7 @@ def run_session(s: core.Session) -> None:
             s.save()
         finally:
             core.release_lock(s.cwd)
-        if not s.log.state.nodes and upgrade is None:
+        if s.log.empty and upgrade is None:
             s.log.path.unlink(missing_ok=True)
         if upgrade is None:
             clear_terminal()
@@ -347,7 +360,7 @@ def _pick_node(s: core.Session, name: str, emit: Callable[[list[str]], None]) ->
     if _use_tui():
         from kaipi.tui import pick_node
 
-        return pick_node(s)
+        return pick_node(s, graft=name == "graft")
     emit(views.cmd_tree(s))
     if name == "tree" or not s.log.state.nodes:
         return None
@@ -423,10 +436,14 @@ def slash(s: core.Session, cmd: views.Slash, *, emit: Callable[[list[str]], None
             picked = pick_session(s)
             if picked:
                 emit(views.cmd_resume(s, picked))
-        case "tree" | "go" if picker:
+        case "tree" | "go" | "graft" if picker:
             ref = _pick_node(s, name, emit)
             if ref:
-                emit(views.cmd_go(s, ref))
+                emit(
+                    views.cmd_graft(s, ref, "leaf+summary", [])
+                    if name == "graft"
+                    else views.cmd_go(s, ref)
+                )
         case _:
             out = views.verb(s, cmd)
             emit(

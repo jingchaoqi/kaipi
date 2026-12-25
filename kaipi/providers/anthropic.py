@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import anthropic
+import httpx
 
 from kaipi.ledger import estimate_tokens
 from kaipi.model import Message, Usage
@@ -14,7 +16,9 @@ from kaipi.providers import (
     RateLimited,
     Reply,
     _retry_after,
+    use_proxy,
 )
+from kaipi.providers.streaming import Request, request
 
 BINDING_BETA = "thinking-binding-controls-2026-08-01"
 MAX_TOKENS = 32_000
@@ -52,11 +56,12 @@ class AnthropicProvider:
         self.model = model
         # SDK credentials are mutually exclusive. Keep gateway Bearer compatibility
         # in an ordinary header, not a second SDK credential.
-        self.client = anthropic.Anthropic(
+        self.options: dict[str, Any] = dict(
             base_url=base_url,
             api_key=api_key or None,
             default_headers={"Authorization": f"Bearer {api_key}"} if compat and api_key else None,
         )
+        self.client = anthropic.Anthropic(**self.options)
         self.compat = compat
         # Preserved thinking is first-party Anthropic only, and per-model (pricing.toml).
         self.thinking = adaptive_thinking and not compat
@@ -84,32 +89,76 @@ class AnthropicProvider:
         return body
 
     def complete(self, system: str, messages: list[Message], cache_points: list[int]) -> Reply:
+        return request(self, system, messages, cache_points)
+
+    async def stream(
+        self, system: str, messages: list[Message], cache_points: list[int], progress: Request
+    ) -> Reply:
         body = self._request(system, messages, cache_points)
-        # The SDK takes these three as arguments; everything else rides along as extra_body.
         sdk = {k: body.pop(k) for k in ("model", "max_tokens", "messages")}
+        client = await progress.connection.client(
+            lambda: anthropic.AsyncAnthropic(
+                **self.options,
+                max_retries=0,
+                http_client=anthropic.DefaultAsyncHttpxClient(
+                    trust_env=use_proxy(str(self.client.base_url)), timeout=600
+                ),
+            )
+        )
         try:
-            with self.client.messages.stream(
+            async with client.messages.stream(
                 **sdk,
                 extra_body=body,
                 extra_headers={"anthropic-beta": BINDING_BETA} if self.thinking else {},
             ) as stream:
-                msg = stream.get_final_message()
+                msg = None
+                # The SDK snapshot tolerates partial JSON. Verify the original fragments.
+                arguments: dict[int, list[str]] = {}
+                async for event in stream:
+                    progress.started = True
+                    if event.type == "text":
+                        progress.delta(event.text)
+                    elif (
+                        event.type == "content_block_delta"
+                        and event.delta.type == "input_json_delta"
+                    ):
+                        arguments.setdefault(event.index, []).append(event.delta.partial_json)
+                    elif event.type in ("message_start", "message_delta"):
+                        u = stream.current_message_snapshot.usage
+                        progress.usage = Usage(
+                            input_uncached=u.input_tokens,
+                            cache_write=u.cache_creation_input_tokens or 0,
+                            cache_read=u.cache_read_input_tokens or 0,
+                            output=u.output_tokens,
+                        )
+                    elif event.type == "message_stop":
+                        msg = event.message
+                if msg is None or msg.stop_reason not in (
+                    "end_turn",
+                    "stop_sequence",
+                    "tool_use",
+                    "max_tokens",
+                    "refusal",
+                ):
+                    return progress.partial()
+                if msg.stop_reason == "tool_use":
+                    for index, fragments in arguments.items():
+                        if json.loads("".join(fragments)) != getattr(
+                            msg.content[index], "input", None
+                        ):
+                            return progress.partial()
+                return Reply(
+                    content=[b.model_dump(mode="json", exclude_none=True) for b in msg.content],
+                    stop_reason="end_turn"
+                    if msg.stop_reason == "stop_sequence"
+                    else msg.stop_reason,
+                    usage=progress.usage,
+                    dropped_thinking=len(getattr(msg, "input_transformations", None) or []),
+                )
         except anthropic.RateLimitError as e:
             raise RateLimited(str(e)[:200], _retry_after(e.response.headers)) from None
-        content = [b.model_dump(mode="json", exclude_none=True) for b in msg.content]
-        u = msg.usage
-        dropped = len(getattr(msg, "input_transformations", None) or [])
-        return Reply(
-            content=content,
-            stop_reason=str(msg.stop_reason or "end_turn"),
-            usage=Usage(
-                input_uncached=u.input_tokens,
-                cache_write=u.cache_creation_input_tokens or 0,
-                cache_read=u.cache_read_input_tokens or 0,
-                output=u.output_tokens,
-            ),
-            dropped_thinking=dropped,
-        )
+        except anthropic.APIConnectionError as e:
+            raise httpx.ConnectError(str(e)) from e
 
     def count_tokens(self, text: str) -> int:
         try:

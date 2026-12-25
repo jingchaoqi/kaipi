@@ -9,6 +9,7 @@ command that takes a node id, over the session's nodes. Without a tty (a pipe, t
 from __future__ import annotations
 
 import asyncio
+import re
 import threading
 import time
 from collections.abc import Callable, Iterable
@@ -102,6 +103,25 @@ def markdown(text: str, width: int, *, color: bool = True, indent: int = 0) -> s
     return stream.getvalue()
 
 
+def live_markdown(text: str, width: int, rows: int) -> FormattedText:
+    """Limit Rich's work to the visible tail, preserving an open code fence."""
+    lines = text.rsplit("\n", rows * 2)
+    if len(lines) > rows * 2:
+        prefix = lines.pop(0)
+        opening = marker = ""
+        for match in re.finditer(r"^ {0,3}(`{3,}|~{3,})(.*)$", prefix, re.M):
+            run, info = match.groups()
+            if not marker:
+                opening, marker = match[0], run
+            elif run.startswith(marker) and not info.strip():
+                opening = marker = ""
+        if opening:
+            lines.insert(0, opening)
+    body = "\n".join(line[-width * rows :] for line in lines)
+    rendered = markdown(body, width, indent=min(2, width - 1))
+    return to_formatted_text(ANSI("\n".join(rendered.splitlines()[-rows:])))
+
+
 def short_line(text: str, width: int, *, collapse: bool = True) -> str:
     if collapse:
         text = " ".join(text.split())
@@ -130,8 +150,8 @@ def command_summary(command: str) -> str:
     return tr("执行命令")
 
 
-def pick_node(s: core.Session) -> str | None:
-    """Browse live nodes for /tree and /go. Only Enter commits a choice."""
+def pick_node(s: core.Session, *, graft: bool = False) -> str | None:
+    """Browse live nodes for /tree, /go and /graft. Only Enter commits a choice."""
     rows = views.tree_rows(s, compact=True, live_only=True)
     if not rows:
         print(tr("还没有可选择的节点"))
@@ -139,6 +159,14 @@ def pick_node(s: core.Session) -> str | None:
     st = s.log.state
     ids = [nid for nid, _ in rows]
     index = ids.index(s.leaf) if s.leaf in ids else len(ids) - 1
+    blocked: set[str] = set()
+    if graft:
+        blocked = {e.src_id for e in s.pending}
+        if s.leaf:
+            blocked.update(n.id for n in graph.lineage(st, s.leaf))
+        index = next((i for i, nid in enumerate(ids) if nid not in blocked), -1)
+        if index < 0:
+            raise ValueError(tr("没有可嫁接的其他节点"))
     trunk = graph.trunk(st)
     trunk_ids = {n.id for n in graph.lineage(st, trunk)} if trunk else set()
     remembered: dict[str, str] = {}
@@ -176,7 +204,8 @@ def pick_node(s: core.Session) -> str | None:
 
     @kb.add("enter", eager=True)
     def accept(event: Any) -> None:
-        event.app.exit(result=ids[index])
+        if ids[index] not in blocked:
+            event.app.exit(result=ids[index])
 
     @kb.add("escape", eager=True)
     @kb.add("c-c")
@@ -205,10 +234,17 @@ def pick_node(s: core.Session) -> str | None:
         cost = s.pricing.price(n.model).cost(n.usage)
         grafts = ", ".join(s.name(g.src_id) for g in n.grafts) or tr("无")
         role = tr("主线") if n.id == trunk else tr("探索分支：下一句从此分叉")
+        if graft:
+            role = (
+                tr("已在当前路径或待嫁接列表中")
+                if n.id in blocked
+                else tr("嫁接到下一条消息，当前位置不变")
+            )
         return "\n".join(
             short_line(line, width)
             for line in [
                 f"{s.name(n.id)} · {context.user_input(n)}",
+                "↳ " + (context.final_answer(n) or tr("无")),
                 tr(
                     "{own} tokens · ${cost:.4f} · 嫁接：{grafts}", own=own, cost=cost, grafts=grafts
                 ),
@@ -227,7 +263,7 @@ def pick_node(s: core.Session) -> str | None:
         layout=Layout(
             HSplit(
                 [
-                    Label(tr("会话树 · 选择继续的位置")),
+                    Label(tr("会话树 · 选择嫁接来源") if graft else tr("会话树 · 选择继续的位置")),
                     Window(
                         control,
                         height=Dimension(max=menus.MAX_ROWS),
@@ -238,7 +274,7 @@ def pick_node(s: core.Session) -> str | None:
                     Label(details),
                     Label(
                         tr("↑↓ 浏览 · ←父节点 →子节点 · Enter ")
-                        + tr("从此继续")
+                        + (tr("嫁接") if graft else tr("从此继续"))
                         + tr(" · Esc 取消")
                     ),
                 ]
@@ -379,6 +415,10 @@ class Terminal:
         self._bar_width = 0
         self._title = ""
         self._text: list[str] = []
+        self._draft_answer = ""
+        self._preview = FormattedText()
+        self._preview_key = ("", 0, 0)
+        self._rendering = False
         self._intent = ""
         self._tool_section = False
         self._output: SimpleQueue[str] | None = None
@@ -531,6 +571,12 @@ class Terminal:
         self.session.layout.container = FloatContainer(
             HSplit(
                 [
+                    Window(
+                        FormattedTextControl(lambda: self._preview),
+                        height=lambda: Dimension(max=self._preview_key[2]),
+                        dont_extend_height=True,
+                        wrap_lines=False,
+                    ),
                     Window(),
                     CompletionsMenu(max_height=menus.MAX_ROWS, scroll_offset=1),
                     Window(
@@ -547,6 +593,7 @@ class Terminal:
             floats,
         )
         self.session.app.before_render += self.update_title
+        self.session.app.before_render += self._refresh_preview
         self.session.default_buffer.on_text_changed += self.refresh_completions
         self.session.default_buffer.on_cursor_position_changed += self.refresh_completions
 
@@ -799,6 +846,33 @@ class Terminal:
             await asyncio.sleep(1 / FPS)
         app.invalidate()
 
+    def _refresh_preview(self, app: Application[str]) -> None:
+        """Repaint just the visible tail. Only the final answer enters scrollback."""
+        text = self._draft_answer
+        if not text:
+            if self._preview_key[2]:
+                self._preview = FormattedText()
+                self._preview_key = ("", 0, 0)
+            return
+        size = app.output.get_size()
+        width, rows = max(1, size.columns - 1), max(1, size.rows - QUEUE_LIMIT - 8)
+        key = (text, width, rows)
+        if key == self._preview_key or self._rendering:
+            return
+
+        async def render() -> None:
+            try:
+                preview = await asyncio.to_thread(live_markdown, text, width, rows)
+                if self._draft_answer.startswith(text):
+                    self._preview, self._preview_key = preview, key
+                    app.invalidate()
+                await asyncio.sleep(0.05)
+            finally:
+                self._rendering = False
+
+        self._rendering = True
+        app.create_background_task(render())
+
     def hook(self, kind: str, text: str) -> None:
         if kind == "phase":
             if text == "生成标题":
@@ -813,11 +887,15 @@ class Terminal:
                 "text": "整理回答",
                 "ledger": "整理结果",
             }.get(kind, self.phase)
-            if kind == "text":
+            if kind == "text_delta":
+                self.phase = "整理回答"
+                self._draft_answer += text
+            elif kind == "text":
                 # Text before a tool call is its explanation; text at the end of the
                 # turn is the answer. Hold it until we know which one it is.
                 self._text.append(text)
             elif kind == "cmd":
+                self._draft_answer = ""
                 self._tool_section = True
                 if self._text:
                     self._intent = markdown("\n\n".join(self._text), 120, color=False)
@@ -872,6 +950,7 @@ class Terminal:
                 markdown(text, self.columns() - 1, indent=min(2, max(0, self.columns() - 2))),
                 end="",
             )
+        self._draft_answer = ""
 
     def replay(self) -> None:
         def question(node: str, text: str) -> None:

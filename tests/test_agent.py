@@ -412,7 +412,7 @@ def test_a_rate_limit_wait_is_interruptible(log: Log, tmp_path: Path) -> None:
             return 1
 
     start = time.monotonic()
-    with pytest.raises(agent.Failed):
+    with pytest.raises(agent.Interrupted):
         agent.run_turn(
             log, AlwaysLimited(), None, [], "go", exploration=False, cwd=tmp_path, stop=stop
         )
@@ -676,3 +676,42 @@ def test_stopped_exploration_warns_and_preserves_user_files(
     assert user.read_text() == "unstaged" and draft.read_text() == "draft"
     assert (tmp_path / "trial.txt").read_text() == "trial"
     assert not subprocess.check_output(["git", "for-each-ref", "refs/kaipi"], cwd=tmp_path)
+
+
+@pytest.mark.parametrize("status,tries", [(401, 1), (403, 1), (500, 3), (None, 3)])
+def test_request_retry_budget(log: Log, tmp_path: Path, status: int | None, tries: int) -> None:
+    import httpx
+
+    class Down(FakeProvider):
+        calls = 0
+
+        def complete(self, system: str, messages: list[Message], cache_points: list[int]) -> Reply:
+            self.calls += 1
+            if status:
+                httpx.Response(
+                    status, request=httpx.Request("POST", "https://example.org")
+                ).raise_for_status()
+            raise httpx.ReadTimeout("timeout")
+
+    class Clock(threading.Event):
+        def wait(self, timeout: float | None = None) -> bool:
+            return False
+
+    p = Down([])
+    with pytest.raises(agent.Failed):
+        agent.run_turn(log, p, None, [], "ask", exploration=False, cwd=tmp_path, stop=Clock())
+    assert p.calls == tries
+    assert len(log.state.nodes) == 1
+
+
+def test_invalid_second_call_prevents_execution_of_entire_batch(log: Log, tmp_path: Path) -> None:
+    reply = Reply(
+        content=[
+            {"type": "tool_use", "name": "bash", "id": "1", "input": {"command": "touch ran"}},
+            {"type": "tool_use", "name": "bash", "id": "2", "input": {}},
+        ],
+        stop_reason="tool_use",
+    )
+    with pytest.raises(agent.Failed):
+        agent.run_turn(log, FakeProvider([reply]), None, [], "ask", exploration=False, cwd=tmp_path)
+    assert not (tmp_path / "ran").exists()

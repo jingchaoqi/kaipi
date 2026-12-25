@@ -520,3 +520,69 @@ def test_queued_explore_preserves_indentation_and_attachments(
     monkeypatch.setattr(tui, "Terminal", lambda _: t)
     tui.loop(core.Session(tmp_path))
     assert submitted == [body]
+
+
+def test_live_markdown_preview_preserves_draft_and_editor_position(
+    session: core.Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with terminal(monkeypatch) as (_, stream):
+        t = tui.Terminal(session)
+
+        async def check() -> None:
+            app = t.session.app
+            drawn = asyncio.Event()
+            app.after_render += lambda _: drawn.set()
+            task = asyncio.create_task(t.session.prompt_async(default="draft"))
+
+            async def screen_text() -> tuple[int, str]:
+                drawn.clear()
+                app.invalidate()
+                await asyncio.wait_for(drawn.wait(), 3)
+                screen = app.renderer.last_rendered_screen
+                assert screen
+                pos = screen.get_cursor_position(t.session.layout.current_window)
+                return pos.y, "\n".join(
+                    "".join(screen.data_buffer[y][x].char for x in range(90)) for y in range(24)
+                )
+
+            try:
+                await until(lambda: app.is_running)
+                app.renderer.report_absolute_cursor_row(2)
+                y, _ = await screen_text()
+                rendered_on = []
+                original = tui.markdown
+
+                def render(*args: object, **kwargs: object) -> str:
+                    rendered_on.append(threading.get_ident())
+                    return original(*args, **kwargs)  # type: ignore[arg-type]
+
+                monkeypatch.setattr(tui, "markdown", render)
+                t.hook("text_delta", "**live")
+                t.hook("text_delta", " answer**")
+                await screen_text()
+                await until(lambda: bool(t._preview))
+                assert rendered_on and threading.get_ident() not in rendered_on
+                pos, body = await screen_text()
+                assert pos == y and "live answer" in body and "**" not in body
+                assert "draft" in body
+                t.hook("text", "**live answer**")
+                t.flush_answer()
+                pos, body = await screen_text()
+                assert pos == y and "live answer" not in body and "draft" in body
+                assert "live answer" in stream.getvalue()
+            finally:
+                app.exit(result="")
+                await task
+
+        asyncio.run(check())
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~~"])
+def test_long_code_preview_keeps_highlighting(fence: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    source = f"{fence}python\n" + "print('hello')\n" * 500 + "print(123)"
+    preview = tui.live_markdown(source, 88, 10)
+    assert "123" in fragment_list_to_text(preview)
+    assert any("bg:" in style for style, *_ in preview)
+    tail = tui.live_markdown(source + f"\n{fence}\n**end**", 88, 10)
+    assert "end" in fragment_list_to_text(tail) and "**" not in fragment_list_to_text(tail)

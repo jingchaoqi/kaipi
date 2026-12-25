@@ -143,8 +143,9 @@ COMMANDS = {
         requires_empty_queue=True,
     ),
     "graft": Command(
-        "<节点id> [--depth leaf|leaf+summary|branch] [--with-tool <id>...]",
-        "把那个节点嫁接进下一句输入，只搬结论",
+        "[节点id] [--depth leaf|leaf+summary|branch] [--with-tool <id>...]",
+        "选择节点，把结论嫁接到下一条消息",
+        "picker",
         target="node",
         requires_empty_queue=True,
     ),
@@ -576,7 +577,11 @@ def session_rows(cwd: Path, current: str = "") -> list[tuple[Path, str]]:
     """(path, one line) per session, newest first."""
     rows = []
     for p in reversed(list_sessions(cwd)):
-        st = Log(p).state
+        try:
+            st = Log.open(p).state
+        except ValueError as err:
+            rows.append((p, f"{short(p.stem)}  {err}"))
+            continue
         when = datetime.fromtimestamp(p.stat().st_mtime).strftime("%m-%d %H:%M")
         mark = tr(" (当前)") if p.name == current else ""
         rows.append(

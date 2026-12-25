@@ -8,6 +8,7 @@ from typing import Any
 from kaipi.ledger import estimate_tokens
 from kaipi.model import Message, Usage, blocks, text_of
 from kaipi.providers import BASH_PARAMETERS, BASH_TOOL_DESCRIPTION, Reply, http, post_json
+from kaipi.providers.streaming import Request, events
 
 MAX_TOKENS = 16_000
 BASH_TOOL: dict[str, Any] = {
@@ -92,7 +93,9 @@ def from_output(data: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
             try:
                 args = json.loads(item.get("arguments") or "{}")
             except json.JSONDecodeError:
-                args = {"command": item.get("arguments", "")}
+                if not data.get("incomplete_details"):
+                    raise
+                args = {}
             content.append(
                 {"type": "tool_use", "id": item["call_id"], "name": item["name"], "input": args}
             )
@@ -101,6 +104,12 @@ def from_output(data: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
         return content, "refusal"
     if reason == "max_output_tokens":
         return content, "max_tokens"
+    if (
+        reason
+        or data.get("status", "completed") != "completed"
+        or any(item.get("status", "completed") != "completed" for item in data.get("output", []))
+    ):
+        return content, "incomplete_stream"
     return content, "tool_use" if calls else "end_turn"
 
 
@@ -120,8 +129,8 @@ class OpenAIResponsesProvider:
         self.model = model
         self.client = http(base_url, {"Authorization": f"Bearer {api_key}"})
 
-    def complete(self, system: str, messages: list[Message], cache_points: list[int]) -> Reply:
-        body = {
+    def _body(self, system: str, messages: list[Message]) -> dict[str, Any]:
+        return {
             "model": self.model,
             "instructions": system,
             "input": to_items(messages),
@@ -130,9 +139,34 @@ class OpenAIResponsesProvider:
             "include": ["reasoning.encrypted_content"],
             "max_output_tokens": self.max_output_tokens,
         }
-        data = post_json(self.client, "/responses", body)
+
+    def complete(self, system: str, messages: list[Message], cache_points: list[int]) -> Reply:
+        return self._reply(post_json(self.client, "/responses", self._body(system, messages)))
+
+    def _reply(self, data: dict[str, Any]) -> Reply:
         content, stop = from_output(data)
-        return Reply(content=content, stop_reason=stop, usage=usage_from(data.get("usage", {})))
+        return Reply(content=content, stop_reason=stop, usage=usage_from(data.get("usage") or {}))
+
+    async def stream(
+        self, system: str, messages: list[Message], cache_points: list[int], progress: Request
+    ) -> Reply:
+        body = self._body(system, messages)
+        body["stream"] = True
+        async for data in events(self.client, "/responses", body, progress):
+            kind = data.get("type")
+            if kind in ("response.output_text.delta", "response.refusal.delta"):
+                progress.delta(data["delta"])
+            elif kind in ("response.completed", "response.incomplete", "response.failed"):
+                response = data["response"]
+                if kind != "response.completed":
+                    response["status"] = kind.removeprefix("response.")
+                progress.usage = usage_from(response.get("usage") or {})
+                if not response.get("output"):
+                    return progress.partial()
+                return self._reply(response)
+            elif "output" in data:
+                return self._reply(data)
+        return progress.partial()
 
     def count_tokens(self, text: str) -> int:
         return estimate_tokens(text)

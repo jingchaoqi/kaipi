@@ -29,13 +29,18 @@ BASH_PARAMETERS: dict[str, Any] = {
 }
 
 
+def use_proxy(base_url: str) -> bool:
+    return urlparse(base_url).hostname not in ("localhost", "127.0.0.1", "::1")
+
+
 def http(base_url: str, headers: dict[str, str]) -> httpx.Client:
     """The one place an HTTP client is built. A proxy in the environment is honoured for
     real endpoints and never for loopback: a local mock, or an ollama on 127.0.0.1, is not
     something to route through the user's proxy - and doing so is exactly how `--mock` and
     `ollama` break on a machine that has one."""
-    local = urlparse(base_url).hostname in ("localhost", "127.0.0.1", "::1")
-    return httpx.Client(base_url=base_url, headers=headers, timeout=600, trust_env=not local)
+    return httpx.Client(
+        base_url=base_url, headers=headers, timeout=600, trust_env=use_proxy(base_url)
+    )
 
 
 class RateLimited(Exception):
@@ -54,11 +59,16 @@ def _retry_after(headers: Any) -> float | None:
         return None
 
 
+def check_status(response: httpx.Response) -> None:
+    if response.status_code == 429:
+        detail = response.text[:200] if response.is_stream_consumed else "HTTP 429"
+        raise RateLimited(detail, _retry_after(response.headers))
+    response.raise_for_status()
+
+
 def post_json(client: httpx.Client, path: str, body: dict[str, Any]) -> dict[str, Any]:
     response = client.post(path, json=body)
-    if response.status_code == 429:
-        raise RateLimited(response.text[:200], _retry_after(response.headers))
-    response.raise_for_status()
+    check_status(response)
     data: dict[str, Any] = response.json()
     return data
 

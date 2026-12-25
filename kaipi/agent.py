@@ -16,6 +16,7 @@ from typing import IO, Any
 from kaipi import compact, context, guard
 from kaipi.compact import MAX_TOOL_OUTPUT as MAX_TOOL_OUTPUT
 from kaipi.compact import truncate as truncate
+from kaipi.i18n import tr
 from kaipi.model import (
     EdgeAdded,
     GraftBlock,
@@ -26,8 +27,17 @@ from kaipi.model import (
     TurnRequest,
     Usage,
     new_id,
+    valid_message,
 )
-from kaipi.providers import Provider, RateLimited, Reply, agent_env, redact_chunks, redaction_keys
+from kaipi.providers import (
+    Provider,
+    RateLimited,
+    Reply,
+    agent_env,
+    redact_chunks,
+    redaction_keys,
+    streaming,
+)
 from kaipi.store import Log
 
 MAX_STEPS = 30
@@ -125,29 +135,43 @@ def _kill(p: subprocess.Popen[str]) -> None:
 
 
 def _complete(
-    provider: Provider,
+    progress: streaming.Request,
     ctx: context.Context,
     hook: Hook,
-    stop: threading.Event,
 ) -> Reply:
-    """One request, waiting out the vendor's rate limit. The wait is announced (it is the
-    difference between "slow" and "hung") and interruptible: Esc during it still stops."""
-    for attempt in range(RATE_LIMIT_TRIES):
+    """Retry only before the stream starts, never repeat a tool step."""
+    attempt = 0
+    while True:
+        hook("phase", "等待模型")
         try:
-            hook("phase", "等待模型")
-            return provider.complete(ctx.system, ctx.messages, ctx.cache_points)
-        except RateLimited as limit:
-            if attempt == RATE_LIMIT_TRIES - 1:
+            return progress.send(ctx.system, ctx.messages, ctx.cache_points)
+        except Exception as err:
+            if progress.started:
                 raise
-            wait = min(limit.retry_after or 2 ** (attempt + 1), RATE_LIMIT_MAX_WAIT)
-            tries = RATE_LIMIT_TRIES - 1
-            hook("wait", f"被限流，{wait:.0f} 秒后重试（第 {attempt + 1}/{tries} 次）")
-            end = time.monotonic() + wait
-            while time.monotonic() < end:
-                if stop.is_set():
-                    raise
-                time.sleep(0.1)
-    raise RuntimeError("unreachable")
+            if isinstance(err, RateLimited):
+                tries = RATE_LIMIT_TRIES - 1
+                delay = min(err.retry_after or 2 ** (attempt + 1), RATE_LIMIT_MAX_WAIT)
+                reason = tr("被限流")
+            elif streaming.transient(err):
+                tries, delay = 2, 2**attempt
+                reason = tr("网络或服务暂时不可用")
+            else:
+                raise
+            if attempt >= tries:
+                raise
+        attempt += 1
+        hook(
+            "wait",
+            tr(
+                "{reason}，{delay:.0f} 秒后重试（第 {n}/{total} 次）",
+                reason=reason,
+                delay=delay,
+                n=attempt,
+                total=tries,
+            ),
+        )
+        if progress.connection.stop.wait(delay):
+            return progress.partial()
 
 
 def run_turn(
@@ -169,7 +193,7 @@ def run_turn(
     auto_compact: bool = True,
 ) -> str:
     """Create, run and freeze one node under leaf_id. Returns the new node id.
-    `stop` interrupts the turn at the next step boundary; so does Ctrl-C, at once."""
+    `stop` interrupts provider I/O, retry waits and tool execution."""
     stop = stop or threading.Event()
     model = model_spec or provider.model
     history = context.History(log.state, leaf_id)
@@ -195,6 +219,15 @@ def run_turn(
         hook("guard", "working tree changed during exploration")
         return True
 
+    def record(reply: Reply) -> None:
+        nonlocal usage
+        usage = usage + reply.usage
+        if reply.content:
+            message = {"role": "assistant", "content": reply.content}
+            if not valid_message(message):
+                raise Failed(tr("模型返回了无效的消息"))
+            payload.append(message)
+
     def abort() -> Interrupted:
         """Keep the interrupted turn for display and billing only."""
         check_workspace()
@@ -209,6 +242,7 @@ def run_turn(
         )
         return Interrupted(node_id, usage)
 
+    connection = streaming.Connection(provider, stop, lambda text: hook("text_delta", text))
     try:
         for _ in range(max_steps):
             if stop.is_set():
@@ -216,10 +250,14 @@ def run_turn(
             outgoing = budget.prepare(node_id, outgoing, payload, last, hook)
             if stop.is_set():
                 raise abort()
-            reply = _complete(provider, outgoing, hook, stop)
-            usage = usage + reply.usage
+            progress = streaming.Request(connection)
+            try:
+                reply = _complete(progress, outgoing, hook)
+            except (Exception, KeyboardInterrupt):
+                record(progress.partial())
+                raise
+            record(reply)
             last, dropped = reply.usage, dropped + reply.dropped_thinking
-            payload.append({"role": "assistant", "content": reply.content})
             # Keep a late reply for history and billing, but never publish or act on it.
             if stop.is_set():
                 raise abort()
@@ -229,8 +267,17 @@ def run_turn(
             if reply.stop_reason in ("max_tokens", "refusal"):
                 raise Failed(reply.stop_reason)
             calls = [b for b in reply.content if b.get("type") == "tool_use"]
-            if reply.stop_reason != "tool_use" or not calls:
+            if reply.stop_reason == "end_turn" and not calls:
                 break
+            if reply.stop_reason != "tool_use":
+                raise Failed(tr("模型回复中断，未执行未完成的命令"))
+            if not calls or any(
+                not call.get("id")
+                or call.get("name") != "bash"
+                or not isinstance(call["input"].get("command"), str)
+                for call in calls
+            ):
+                raise Failed(tr("模型返回了无效的工具调用"))
             results: list[dict[str, Any]] = []
             if exploration and not dirty:
                 baseline = guard.fingerprint(cwd)
@@ -240,7 +287,7 @@ def run_turn(
                 # happened to contain it.
                 if stop.is_set():
                     raise abort()
-                cmd = str(call["input"].get("command", ""))
+                cmd = call["input"]["command"]
                 hook("cmd", cmd)
                 out = run_bash(cmd, cwd, stop=stop)
                 hook("out", out)
@@ -265,8 +312,13 @@ def run_turn(
         # way; what must not happen is losing the tokens it already burned and taking the
         # whole session down with a traceback, so it ends as an aborted node like any
         # other and the caller gets a sentence.
+        if stop.is_set():
+            raise abort() from None
         abort()
         raise Failed(f"{type(e).__name__}: {e}".split("\n")[0][:300]) from None
+
+    finally:
+        connection.close()
 
     log.append(
         NodeCompleted(

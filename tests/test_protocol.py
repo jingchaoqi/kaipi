@@ -278,7 +278,7 @@ def test_an_interrupted_turn_is_discarded_but_still_billed(endpoint) -> None:  #
     good = s.leaf
     spent_before = ledger.total_cost(s.log.state, s.pricing)
 
-    real = tally.inner.complete
+    real = tally.complete
     calls = {"n": 0}
 
     def one_then_stop(*a: Any, **k: Any) -> Any:
@@ -293,7 +293,7 @@ def test_an_interrupted_turn_is_discarded_but_still_billed(endpoint) -> None:  #
     side, _ = cli.run_input(s, "a look from the root", lambda k, t: None, explore=True)
     s.leaf = good
 
-    tally.inner.complete = one_then_stop
+    tally.complete = one_then_stop
     staged = [ReferenceEdge(src_id=side, dst_id="", depth="leaf")]
     s.pending = list(staged)
     with pytest.raises(agent.Interrupted) as caught:
@@ -314,6 +314,262 @@ def test_an_interrupted_turn_is_discarded_but_still_billed(endpoint) -> None:  #
     assert not any(dead.id in str(m) for m in ctx.messages)
     assert all(m not in ctx.messages for m in dead.payload)
 
-    tally.inner.complete = real  # the model is fine again; the user simply retries
+    tally.complete = real  # the model is fine again; the user simply retries
     nid = cli.run_input(s, "third, a fresh sibling", lambda k, t: None)[0]
     assert s.log.state.nodes[nid].parent_id == good
+
+
+@pytest.mark.parametrize("model,env,path", PROTOCOLS)
+def test_stream_publishes_only_user_facing_text(
+    endpoint: tuple[mockapi.MockServer, str], model: str, env: str, path: str
+) -> None:
+    srv, url = endpoint
+
+    class Answer(mockapi.Brain):
+        def act(self, turn: mockapi.Turn) -> dict[str, Any]:
+            return {"text": "你好 **kaipi**"}
+
+    srv.api.brain = Answer()
+    s, tally, _ = session_on(url, model, env, path)
+    s._provider = tally.inner
+    s.rename("stream")
+    seen: list[core.Event] = []
+    nid, _ = core.run_input(s, "question", seen.append)
+    answer = context.final_answer(s.log.state.nodes[nid])
+    assert answer == "你好 **kaipi**"
+    assert "".join(e.text for e in seen if e.kind == "text_delta") == answer
+    assert [e.text for e in seen if e.kind == "text"] == [answer]
+    assert seen[-1].kind == "completed"
+    assert s.log.state.nodes[nid].usage.output > 0
+
+
+@pytest.mark.parametrize("index,send_text", [(i, False) for i in range(4)] + [(2, True)])
+def test_stop_closes_the_connection_before_headers_or_between_chunks(
+    endpoint: tuple[mockapi.MockServer, str],
+    monkeypatch: pytest.MonkeyPatch,
+    index: int,
+    send_text: bool,
+) -> None:
+    import threading
+
+    pending, closed, visible = threading.Event(), threading.Event(), threading.Event()
+
+    def stall(handler: mockapi.Handler) -> None:
+        handler.rfile.read(int(handler.headers["Content-Length"]))
+        if send_text:
+            handler._stream(
+                [{"choices": [{"delta": {"content": "part"}}], "usage": {"completion_tokens": 3}}]
+            )
+        pending.set()
+        handler.connection.settimeout(4)
+        if not handler.connection.recv(1):
+            closed.set()
+
+    monkeypatch.setattr(mockapi.Handler, "do_POST", stall)
+    _, url = endpoint
+    s, tally, root = session_on(url, *PROTOCOLS[index])
+    s._provider = tally.inner
+    seen: list[core.Event] = []
+
+    def receive(event: core.Event) -> None:
+        seen.append(event)
+        if event.kind == "text_delta":
+            visible.set()
+
+    worker = s.start("stop me", receive)
+    assert pending.wait(3)
+    if send_text:
+        assert visible.wait(2)
+    s.stop()
+    worker.join(1)
+    assert not worker.is_alive() and closed.wait(1)
+    assert not any(e.kind in ("cmd", "completed", "text", "wait") for e in seen)
+    assert seen[-1].kind == "aborted" and not seen[-1].text
+    restored = core.Session(root, resume=s.log.path.stem)
+    node = restored.log.state.nodes[seen[-1].node_id]
+    assert node.status == "aborted" and restored.leaf is None
+    assert context.final_answer(node) == ("part" if send_text else "")
+    assert node.usage.output == (3 if send_text else 0)
+
+
+def test_split_tool_and_interrupted_stream_do_not_replay_commands(
+    endpoint: tuple[mockapi.MockServer, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempts = []
+
+    def handle(handler: mockapi.Handler) -> None:
+        attempts.append(handler.rfile.read(int(handler.headers["Content-Length"])))
+        if len(attempts) == 1:
+            handler._send({}, 503)
+            return
+        call = {"id": "c1", "index": 0, "function": {"name": "bash", "arguments": '{"comm'}}
+        tail = {"index": 0, "function": {"arguments": 'and":"echo ok >> runs"}'}}
+        chunks: list[dict[str, Any]] = [
+            {"choices": [{"delta": {"tool_calls": [part]}}]} for part in (call, tail)
+        ]
+        if len(attempts) == 2:
+            chunks.append({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})
+        else:
+            chunks.insert(0, {"choices": [{"delta": {"content": "unfinished"}}]})
+        handler._stream(chunks)
+
+    monkeypatch.setattr(mockapi.Handler, "do_POST", handle)
+    _, url = endpoint
+    s, tally, root = session_on(url, *PROTOCOLS[2])
+    s._provider = tally.inner
+    events: list[core.Event] = []
+    with pytest.raises(agent.Failed):
+        core.run_input(s, "run once", events.append)
+    assert [e.kind for e in events].count("wait") == 1
+    assert len(attempts) == 3 and attempts[0] == attempts[1]
+    assert (root / "runs").read_text() == "ok\n"
+    assert events[-1].kind == "aborted" and s.leaf is None
+    assert "unfinished" not in str(s.inspect_context("next").messages)
+
+
+@pytest.mark.parametrize("error", ["unknown parameter stream_options", "upstream rejected request"])
+def test_stream_options_rejected_by_legacy_gateway(
+    error: str,
+    endpoint: tuple[mockapi.MockServer, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import json
+
+    requests = []
+
+    def handle(handler: mockapi.Handler) -> None:
+        body = json.loads(handler.rfile.read(int(handler.headers["Content-Length"])))
+        requests.append(body)
+        if body.get("stream"):
+            handler._send({"error": error}, 400)
+        else:
+            handler._send(
+                {"choices": [{"message": {"content": "legacy reply"}, "finish_reason": "stop"}]}
+            )
+
+    monkeypatch.setattr(mockapi.Handler, "do_POST", handle)
+    _, url = endpoint
+    s, tally, _ = session_on(url, *PROTOCOLS[2])
+    s._provider = tally.inner
+    s.rename("compat")
+    if error.startswith("upstream"):
+        with pytest.raises(agent.Failed):
+            core.run_input(s, "question")
+        assert len(requests) == 1
+        return
+    cli.run_input(s, "question")
+    assert len(requests) == 2 and "stream_options" not in requests[-1]
+    assert capsys.readouterr().out.count("legacy reply") == 1
+
+
+def test_anthropic_rejects_unclosed_tool_json(
+    endpoint: tuple[mockapi.MockServer, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = mockapi.sse_events
+
+    def truncated(msg: dict[str, Any]) -> list[str]:
+        # The SDK can recover the command string even when the object never closed.
+        import json
+
+        events = original(msg)
+        for i, line in enumerate(events):
+            if '"partial_json"' in line:
+                header, data = line.split("data: ")
+                packet = json.loads(data)
+                packet["delta"]["partial_json"] = packet["delta"]["partial_json"][:-1]
+                events[i] = header + "data: " + json.dumps(packet) + "\n\n"
+        return events
+
+    monkeypatch.setattr(mockapi, "sse_events", truncated)
+    monkeypatch.setattr(agent, "run_bash", lambda *a, **kw: pytest.fail("ran truncated call"))
+    _, url = endpoint
+    s, tally, _ = session_on(url, *PROTOCOLS[0])
+    s._provider = tally.inner
+    with pytest.raises(agent.Failed):
+        core.run_input(s, "Check the project")
+    assert s.retry_node().usage.input_uncached + s.retry_node().usage.cache_write > 0
+
+
+@pytest.mark.parametrize("reason", ["error", "unknown"])
+def test_chat_finish_error_is_not_a_completed_turn(
+    endpoint: tuple[mockapi.MockServer, str], monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    def handle(handler: mockapi.Handler) -> None:
+        handler.rfile.read(int(handler.headers["Content-Length"]))
+        handler._stream(
+            [
+                {"choices": [{"delta": {"content": "half a sentence"}}]},
+                {"choices": [{"finish_reason": reason, "delta": {}}]},
+            ]
+        )
+
+    monkeypatch.setattr(mockapi.Handler, "do_POST", handle)
+    _, url = endpoint
+    s, tally, _ = session_on(url, *PROTOCOLS[2])
+    s._provider = tally.inner
+    s.rename("failure")
+    seen: list[core.Event] = []
+    with pytest.raises(agent.Failed):
+        core.run_input(s, "ask", seen.append)
+    assert seen[-1].kind == "aborted" and s.leaf is None
+    assert "half a sentence" not in str(s.inspect_context("next").messages)
+
+
+def test_stop_does_not_wait_for_dns(
+    endpoint: tuple[mockapi.MockServer, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    started, release = threading.Event(), threading.Event()
+
+    def resolve(*args: object, **kwargs: object) -> None:
+        started.set()
+        release.wait(5)
+        raise socket.gaierror("offline")
+
+    _, url = endpoint
+    s, tally, _ = session_on(url.replace("127.0.0.1", "localhost"), *PROTOCOLS[2])
+    s._provider = tally.inner
+    seen: list[core.Event] = []
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    worker = s.start("ask", seen.append)
+    try:
+        assert started.wait(3)
+        s.stop()
+        worker.join(1)
+        assert not worker.is_alive() and seen[-1].kind == "aborted"
+    finally:
+        release.set()
+        worker.join(3)
+
+
+def test_tool_steps_share_one_connection_even_inside_an_event_loop(
+    endpoint: tuple[mockapi.MockServer, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    connections = []
+
+    def handle(handler: mockapi.Handler) -> None:
+        handler.rfile.read(int(handler.headers["Content-Length"]))
+        connections.append(handler.client_address)
+        if len(connections) == 1:
+            call = {"id": "c1", "function": {"name": "bash", "arguments": '{"command":"true"}'}}
+            choice = {"message": {"tool_calls": [call]}, "finish_reason": "tool_calls"}
+        else:
+            choice = {"message": {"content": "done"}, "finish_reason": "stop"}
+        handler._send({"choices": [choice]})
+
+    monkeypatch.setattr(mockapi.Handler, "protocol_version", "HTTP/1.1")
+    monkeypatch.setattr(mockapi.Handler, "do_POST", handle)
+    _, url = endpoint
+    s, tally, _ = session_on(url, *PROTOCOLS[2])
+    s._provider = tally.inner
+    s.rename("pool")
+
+    async def run() -> None:
+        core.run_input(s, "ask")
+
+    asyncio.run(run())
+    assert len(connections) == 2 and connections[0] == connections[1]

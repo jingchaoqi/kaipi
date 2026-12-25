@@ -91,7 +91,7 @@ class Window:
         if self.stop.is_set():
             raise ValueError(tr("压缩已取消"))
         try:
-            reply = summarize.request(self.provider, PROMPT, transcript, self.capacity)
+            reply = summarize.request(self.provider, PROMPT, transcript, self.capacity, self.stop)
         except Exception as err:
             raise ValueError(redact(str(err)).split("\n")[0][:240]) from err
         try:

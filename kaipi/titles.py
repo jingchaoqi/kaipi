@@ -7,9 +7,10 @@ The caller persists the result as metadata; it is never an assistant message.
 from __future__ import annotations
 
 import json
+import threading
 
 from kaipi.model import SessionTitleGenerated, text_of
-from kaipi.providers import Provider
+from kaipi.providers import Provider, streaming
 
 PROMPT = (
     "Create a concise conversation title from the user's opening message. "
@@ -23,12 +24,18 @@ PROMPT = (
 
 
 def generate(
-    question: str, provider: Provider, *, model_spec: str | None = None
+    question: str,
+    provider: Provider,
+    *,
+    model_spec: str | None = None,
+    stop: threading.Event | None = None,
 ) -> SessionTitleGenerated:
-    reply = provider.complete(
+    reply = streaming.request(
+        provider,
         PROMPT,
         [{"role": "user", "content": [{"type": "text", "text": str(question)[:4000]}]}],
         [],
+        stop,
     )
     name = ""
     if reply.stop_reason == "end_turn":

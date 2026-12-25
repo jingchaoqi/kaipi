@@ -583,7 +583,7 @@ def test_slash_completion_offers_commands_then_node_ids(repo: Path) -> None:
     assert offers("//") == [] and offers("/ ") == []
     names = [d.split()[0] for d, _ in offers("/r")]
     assert names == ["/raw", "/restore", "/resume", "/rename", "/retry"]
-    assert offers("/gr")[0][0].startswith("/graft <节点id>")
+    assert offers("/gr")[0][0].startswith("/graft [节点id]")
     ids = offers("/go ")
     assert ids and ids[0][0] == s.name(s.leaf) == "N1" and "first question" in ids[0][1]
     assert offers("/tree ") == [], "tree takes no node"
@@ -1650,3 +1650,36 @@ def test_plain_ctrl_c_confirmation_and_resume_hint(
     assert attempts == 2 and "再按一次 Ctrl+C" in output
     assert f"kaipi -r {session.log.path.stem}" in output
     assert core.lock_holder(repo) is None
+
+
+def test_graft_picker_stages_without_moving_or_repeating(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from prompt_toolkit.application import create_app_session
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+
+    s = core.Session(repo)
+    root, _ = core.run_input(s, "root")
+    side, _ = core.run_input(s, "side", explore=True)
+    s.go(root)
+    before = s.log.path.read_bytes()
+    monkeypatch.setattr(cli, "_use_tui", lambda: True)
+    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+        cmd = views.parse_slash("/graft")
+        pipe.send_text("\x1b")
+        cli.slash(s, cmd)
+        assert not s.pending
+        pipe.send_text("\x1b[A\r\x1b[B\r")
+        cli.slash(s, cmd)
+        assert [(edge.src_id, edge.depth) for edge in s.pending] == [(side, "leaf+summary")]
+        with pytest.raises(ValueError, match="没有可嫁接"):
+            cli.slash(s, cmd)
+    assert s.leaf == root and s.log.path.read_bytes() == before
+
+
+def test_graft_plain_prompt(repo: Path) -> None:
+    result = CliRunner().invoke(cli.app, [], input="first\nside\n/go N1\n/graft\nN2\n/quit\n")
+    assert result.exit_code == 0
+    s = core.Session(repo)
+    assert s.name(s.leaf) == "N1" and s.name(s.pending[0].src_id) == "N2"

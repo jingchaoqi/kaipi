@@ -9,6 +9,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
+from kaipi.i18n import tr
 from kaipi.model import (
     Compacted,
     CompactionChanged,
@@ -28,6 +29,7 @@ from kaipi.model import (
     SummaryGenerated,
     TrunkPinned,
     Usage,
+    valid_message,
 )
 
 _event_adapter: TypeAdapter[Event] = TypeAdapter(Event)
@@ -90,6 +92,8 @@ def fold(events: list[Event]) -> State:
                 s.system_prompt = ev.system_prompt
                 s.app_instructions = ev.app_instructions
             case NodeCreated():
+                if ev.id in s.nodes or (ev.parent_id is not None and ev.parent_id not in s.nodes):
+                    raise ValueError("invalid node ancestry")
                 s.nodes[ev.id] = Node(
                     id=ev.id,
                     parent_id=ev.parent_id,
@@ -109,6 +113,8 @@ def fold(events: list[Event]) -> State:
                     n.completed = True
                 else:
                     n.status = "aborted"
+                    # Older clients could save malformed model output on failed attempts.
+                    n.payload = [m for m in ev.payload if valid_message(m)]
             case EdgeAdded():
                 s.edges.append(ev.edge)
             case NodeArchived():
@@ -184,6 +190,23 @@ class Log:
                         self._read_tail(line, f.tell())
         self.state = fold(self.events)
 
+    @property
+    def empty(self) -> bool:
+        return not self.state.nodes and self._tail is None
+
+    @classmethod
+    def open(cls, path: Path) -> Log:
+        """Read an existing session without exposing raw log data in errors."""
+        try:
+            log = cls(path)
+            if not log.state.session_id or not isinstance(log.events[0], SessionStarted):
+                raise ValueError("missing session header")
+            if any(not valid_message(m) for n in log.state.nodes.values() for m in n.payload):
+                raise ValueError("invalid session message")
+            return log
+        except (OSError, ValueError, TypeError, KeyError):
+            raise ValueError(tr("无法读取会话 {file}，原文件已保留", file=path.name)) from None
+
     def _read_tail(self, line: bytes, end: int) -> None:
         """Defer repairs until append. A missing newline alone loses no event."""
         try:
@@ -235,4 +258,4 @@ def sessions_dir(cwd: Path) -> Path:
 
 def list_sessions(cwd: Path) -> list[Path]:
     d = cwd / ".kaipi" / "sessions"  # read-only: never create the directory just to look
-    return sorted(d.glob("*.jsonl"), key=lambda p: p.stat().st_mtime) if d.exists() else []
+    return sorted(d.glob("*.jsonl"), key=lambda p: p.lstat().st_mtime)

@@ -265,3 +265,32 @@ def test_legacy_session_restores_input_without_rewriting_history(tmp_path: Path)
     assert s.log.path.read_bytes().startswith(before)
     assert s.log.state.nodes[new].parent_id is None
     assert provider.requests[0][0][-1]["content"][0]["text"] == "legacy"
+
+
+def test_cancelled_graft_summary_is_preparation_not_a_leaf_snapshot(tmp_path: Path) -> None:
+    s = core.Session(tmp_path, new=True)
+    b = Builder(s.log)
+    s.leaf = b.node(None, "main")
+    side = b.node(s.leaf, "explore")
+    s._provider = FakeProvider([text("answer")])
+    s.graft(side, "leaf+summary", [])
+
+    class Cancel(FakeProvider):
+        def complete(self, system: str, messages: list[Message], points: list[int]) -> Reply:
+            s.stop()
+            return text("discard this summary")
+
+    s._cheap = Cancel([])
+    seen: list[core.Event] = []
+    with pytest.raises(agent.Interrupted):
+        core.run_input(s, "use it", seen.append)
+    assert not s.retry_node().grafts
+    assert not any(e.kind == "summary_failed" for e in seen)
+    assert not s.log.state.nodes[side].path_summaries
+    assert s.log.state.summaries[-1][1].output == 5
+    s = core.Session(tmp_path)
+    s._provider = FakeProvider([text("answer")])
+    s._cheap = FakeProvider([text("fresh summary")])
+    nid, _ = s.retry()
+    (graft,) = s.log.state.nodes[nid].grafts
+    assert graft.depth == "leaf+summary" and "fresh summary" in graft.text

@@ -575,3 +575,38 @@ def test_the_chinese_platforms_are_their_own_presets(monkeypatch: pytest.MonkeyP
     assert isinstance(p, AnthropicProvider) and p.compat and p.model == "kimi-k2.7-code"
     assert str(p.client.base_url).startswith("https://api.moonshot.cn/anthropic")
     assert ledger.Pricing.load().find("kimi-anthropic-cn/kimi-k2.7-code") is not None
+
+
+def test_incomplete_responses_item_cannot_run() -> None:
+    item = {
+        "type": "function_call",
+        "status": "incomplete",
+        "name": "bash",
+        "arguments": '{"command":"printf ok"}',
+        "call_id": "c1",
+    }
+    _, reason = openai_responses.from_output({"status": "completed", "output": [item]})
+    assert reason == "incomplete_stream"
+
+
+@pytest.mark.parametrize("callback", [False, True])
+def test_stream_preserves_application_errors(callback: bool) -> None:
+    from kaipi.providers import streaming
+
+    def fail(_: str) -> None:
+        raise RuntimeError("display failure")
+
+    class Broken(OpenAICompatProvider):
+        async def stream(
+            self,
+            system: str,
+            messages: list[Message],
+            cache_points: list[int],
+            progress: streaming.Request,
+        ) -> providers.Reply:
+            progress.delta("partial")
+            raise RuntimeError("adapter failure")
+
+    p = Broken("test", base_url="http://localhost")
+    with pytest.raises(RuntimeError, match="display failure" if callback else "adapter failure"):
+        streaming.request(p, "system", [], [], publish=fail if callback else lambda _: None)

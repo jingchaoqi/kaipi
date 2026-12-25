@@ -18,6 +18,13 @@ For example, `session.go("N1")` moves and saves the cursor. The CLI formats a
 confirmation. Other clients can read `session.state()` to refresh their view.
 `core.Event` carries model output, tool output and lifecycle events.
 
+For live output, append each `text_delta` to a temporary preview of the current
+model step. Replace that preview when the first `text` block arrives and display any
+remaining `text` blocks normally. Clear the preview on `cmd`, `aborted`, `error` or
+`completed`. Clients that only handle `text` continue to receive whole blocks.
+Titles and summaries never emit previews. `session.stop()` also cancels pending
+network reads on the built-in providers.
+
 Applications can supplement the system prompt when creating a session:
 
 ```python

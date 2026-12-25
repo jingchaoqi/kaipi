@@ -176,17 +176,20 @@ class Session:
         existing = list_sessions(cwd)
         if new:
             for p in existing:
-                if not Log(p).state.nodes:
-                    p.unlink()
+                try:
+                    if Log.open(p).empty:
+                        p.unlink()
+                except (OSError, ValueError):
+                    continue  # Only clean up known-empty sessions.
             self.log = self._start(app_instructions or "")
         elif resume is not None:
-            self.log = Log(find_session(cwd, resume))
+            self.log = Log.open(find_session(cwd, resume))
         elif not existing:
             self.log = self._start(app_instructions or "")
         else:
             cur = self._cursor()
             path = sessions_dir(cwd) / (cur.session or existing[-1].name)
-            self.log = Log(path if path.exists() else existing[-1])
+            self.log = Log.open(path if path.exists() else existing[-1])
         if app_instructions is not None and app_instructions != self.log.state.app_instructions:
             raise ValueError(tr("会话指令已冻结，请新建会话以应用不同的应用层指令"))
         self._place()
@@ -215,7 +218,7 @@ class Session:
 
     def _switch(self, path: Path) -> None:
         """`/resume` inside a session: open another log in place."""
-        self.log = Log(path)
+        self.log = Log.open(path)
         self._place()
         self.dirty = False
         self.save()
@@ -392,7 +395,7 @@ class Session:
     def new(self) -> None:
         previous = self.log
         self._switch(self._start(previous.state.app_instructions).path)
-        if not previous.state.nodes:
+        if previous.empty:
             try:
                 previous.path.unlink(missing_ok=True)
             except OSError:
@@ -686,7 +689,7 @@ def _run_input(
     emit: Emit,
     *,
     explore: bool = False,
-    stop: threading.Event | None = None,
+    stop: threading.Event,
     retry: Node | None = None,
 ) -> tuple[str, bool]:
     """Run one turn under the cursor. Returns (node id, working tree dirtied).
@@ -721,6 +724,8 @@ def _run_input(
         use: list[ReferenceEdge] = []
         frozen = retry.grafts if retry and (retry.grafts or not edges) else None
         for edge in edges:
+            if stop.is_set():
+                raise InterruptedError
             if frozen is None and edge.depth == "leaf+summary":
                 try:
                     cheap = s.cheap
@@ -732,8 +737,11 @@ def _run_input(
                         leaf,
                         model_spec=model,
                         window=s.pricing.price(model).context,
+                        stop=stop,
                     )
                 except Exception as err:  # noqa: BLE001 - a summary is optional
+                    if stop.is_set():
+                        raise InterruptedError from None
                     edge = edge.model_copy(update={"depth": "leaf"})
                     emit(Event("summary_failed", providers.redact(str(err)), edge.src_id))
             use.append(edge)
@@ -769,20 +777,18 @@ def _run_input(
                 s.log.append(NodeAborted(id=dead.id, payload=[request.input], usage=Usage()))
                 dead = s.log.state.nodes[dead.id]
             s.leaf, s.pending, s.dirty = dead.parent_id, list(request.edges), dead.guard_dirty
+        if isinstance(err, KeyboardInterrupt) or stop.is_set():
+            err = agent.Interrupted(dead.id, dead.usage)
         emit(
             Event(
                 "aborted",
-                ""
-                if isinstance(err, (agent.Interrupted, KeyboardInterrupt))
-                else providers.redact(str(err)),
+                "" if isinstance(err, agent.Interrupted) else providers.redact(str(err)),
                 node_id=dead.id,
                 retryable=True,
             )
         )
         if isinstance(err, (agent.Interrupted, agent.Failed)):
-            raise
-        if isinstance(err, KeyboardInterrupt):
-            raise agent.Interrupted(dead.id, dead.usage) from None
+            raise err from None
         raise agent.Failed(
             providers.redact(f"{type(err).__name__}: {err}").split("\n")[0][:300]
         ) from None
@@ -796,12 +802,14 @@ def _run_input(
         and sum(node.completed for node in s.log.state.nodes.values()) == 1
         and not s.log.state.name
         and not s.log.state.titles
-        and not (stop and stop.is_set())
+        and not stop.is_set()
     ):
         try:
             hook("phase", "生成标题")
             cheap = s.cheap
-            s.log.append(titles.generate(str(text), cheap, model_spec=s.billing_model(cheap)))
+            s.log.append(
+                titles.generate(str(text), cheap, model_spec=s.billing_model(cheap), stop=stop)
+            )
         except Exception:  # noqa: BLE001 - optional metadata must never fail a completed turn
             pass
     emit(Event("completed", node_id=nid, exploration=exploration))

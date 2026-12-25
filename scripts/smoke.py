@@ -39,7 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from kaipi import cli, context, graph, ledger, titles  # noqa: E402
 from kaipi.model import Message, NodeArchived, ReferenceEdge, Usage  # noqa: E402
-from kaipi.providers import Provider, Reply  # noqa: E402
+from kaipi.providers import Provider, Reply, streaming  # noqa: E402
 
 YELLOW = "\033[33m"  # SKIP: the CLI has no use for it
 
@@ -97,7 +97,7 @@ class Tally:
         self.turns: dict[str, list[Reply]] = {}  # node id -> the replies that built it
 
     def complete(self, system: str, messages: list[Message], cache_points: list[int]) -> Reply:
-        r = self.inner.complete(system, messages, cache_points)
+        r = streaming.request(self.inner, system, messages, cache_points)
         self.usage = self.usage + r.usage
         if system != titles.PROMPT:
             self.replies.append(r)  # title reasoning belongs to metadata, not turn history

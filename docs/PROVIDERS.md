@@ -91,13 +91,26 @@ describe what it would do - "I will look at the structure, please wait" - and st
 was a real bug, reported from a Moonshot session, and it is why `native_anthropic` is a
 column in the preset table rather than a comparison against the string "anthropic".
 
-## Rate limits
+## Streaming and retries
+
+Core uses the built-in adapters' async streams and still accepts synchronous
+`complete()` providers. The main model reuses one async client across tool steps
+within a turn. Chat Completions merges tool calls by index and reads the
+final usage packet. Responses uses the completed response for encrypted reasoning
+and tool calls. Gemini uses `streamGenerateContent?alt=sse` and keeps signatures.
+Anthropic's SDK assembles the final message with internal retries disabled.
+The adapter also parses the raw tool arguments because the SDK can recover an
+object from truncated JSON.
+Compatible REST gateways may return a single JSON reply. If a gateway explicitly
+rejects the stream options, the adapter can request the ordinary JSON form.
+
+The turn loop allows two retries for transient network and server errors before
+the first event. Once streaming begins, an incomplete response ends the turn.
 
 Every provider translates the vendor's 429 into one `RateLimited`, carrying `retry-after`
 when the vendor sends one, and `agent.run_turn` owns the waiting policy. This matters more
 on Chinese entry-tier plans than the numbers suggest: an organisation limited to 3 requests
-a minute cannot finish a six-command turn without waiting, and the Anthropic SDK's two
-quick retries are not enough on their own.
+a minute cannot finish a six-command turn without waiting.
 
 ## Vendor notes
 
