@@ -18,11 +18,11 @@ from functools import partial
 from io import StringIO
 from pathlib import Path
 from queue import Empty, SimpleQueue
-from typing import Any
+from typing import Any, cast
 
 import typer
 from prompt_toolkit import PromptSession, print_formatted_text
-from prompt_toolkit.application import Application, get_app, run_in_terminal
+from prompt_toolkit.application import Application, get_app, get_app_session, run_in_terminal
 from prompt_toolkit.buffer import Buffer, CompletionState
 from prompt_toolkit.completion import CompleteEvent, Completer, Completion
 from prompt_toolkit.data_structures import Point
@@ -30,7 +30,8 @@ from prompt_toolkit.document import Document
 from prompt_toolkit.filters import Always, Condition
 from prompt_toolkit.formatted_text import ANSI, FormattedText, to_formatted_text
 from prompt_toolkit.history import FileHistory
-from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.input import Input
+from prompt_toolkit.key_binding import KeyBindings, KeyPress
 from prompt_toolkit.keys import Keys
 from prompt_toolkit.layout import Float, FloatContainer, HSplit, Layout, Window
 from prompt_toolkit.layout.controls import FormattedTextControl
@@ -396,6 +397,26 @@ def _read_paste(paths: list[Path] | None) -> tuple[list[attachments.Attachment],
     return [attachments.Attachment.read(p) for p in paths], ""
 
 
+@dataclass
+class _PromptInput:
+    """Pause previews while prompt_toolkit disambiguates Esc from e.g. an arrow."""
+
+    source: Input
+    pending: bool = False
+
+    def read_keys(self) -> list[KeyPress]:
+        keys = self.source.read_keys()
+        self.pending = not keys  # Input arrived but no complete key yet.
+        return keys
+
+    def flush_keys(self) -> list[KeyPress]:
+        self.pending = False
+        return self.source.flush_keys()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.source, name)
+
+
 class Terminal:
     def __init__(self, s: core.Session) -> None:
         self.s = s
@@ -544,7 +565,9 @@ class Terminal:
         return kb
 
     def _setup_prompt(self) -> None:
+        self._keys = _PromptInput(get_app_session().input)
         self.session: PromptSession[str] = PromptSession(
+            input=cast(Input, self._keys),
             message=self.message,
             history=FileHistory(str(kaipi_dir(self.s.cwd) / "history")),
             bottom_toolbar=self.toolbar,
@@ -857,13 +880,13 @@ class Terminal:
         size = app.output.get_size()
         width, rows = max(1, size.columns - 1), max(1, size.rows - QUEUE_LIMIT - 8)
         key = (text, width, rows)
-        if key == self._preview_key or self._rendering:
+        if key == self._preview_key or self._rendering or self._preview_paused:
             return
 
         async def render() -> None:
             try:
                 preview = await asyncio.to_thread(live_markdown, text, width, rows)
-                if self._draft_answer.startswith(text):
+                if not self._preview_paused and self._draft_answer.startswith(text):
                     self._preview, self._preview_key = preview, key
                     app.invalidate()
                 await asyncio.sleep(0.05)
@@ -872,6 +895,10 @@ class Terminal:
 
         self._rendering = True
         app.create_background_task(render())
+
+    @property
+    def _preview_paused(self) -> bool:
+        return self._keys.pending or self.stop.is_set()
 
     def hook(self, kind: str, text: str) -> None:
         if kind == "phase":
@@ -1027,6 +1054,10 @@ class Terminal:
 
         self.stop.clear()
         self.done.clear()
+        self._keys.pending = False
+        # Allow split escape sequences without the default half-second wait.
+        idle_timeout = self.session.app.ttimeoutlen
+        self.session.app.ttimeoutlen = 0.02
         self.running = True
         self.phase = "准备中"
         self._text.clear()
@@ -1040,6 +1071,7 @@ class Terminal:
         started = False
 
         def finish() -> None:
+            self.session.app.ttimeoutlen = idle_timeout
             self.running = False
             self.paused = "err" in outcome and (self.paused or bool(self.pending))
             self._continue_explore = exploration if self.paused else False

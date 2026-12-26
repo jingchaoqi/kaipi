@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from prompt_toolkit.application import Application, run_in_terminal
-from prompt_toolkit.formatted_text import fragment_list_to_text, to_formatted_text
+from prompt_toolkit.formatted_text import FormattedText, fragment_list_to_text, to_formatted_text
 
 from kaipi import attachments, command_ui, context, core, graph, ledger, tui
 from kaipi.i18n import tr
@@ -575,6 +575,56 @@ def test_live_markdown_preview_preserves_draft_and_editor_position(
                 await task
 
         asyncio.run(check())
+
+
+def test_split_arrow_pauses_preview_without_cancelling(
+    session: core.Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with terminal(monkeypatch) as (pipe, _):
+        t = tui.Terminal(session)
+        pipe.send_text("\x1b")
+        assert not t.session.input.read_keys() and t._preview_paused
+        pipe.send_text("[A")
+        assert [k.key for k in t.session.input.read_keys()] == ["up"]
+        assert not t._preview_paused and not t.stop.is_set()
+
+
+def test_esc_stops_mid_render_without_publishing_late_text(
+    session: core.Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = threading.Event()
+    stopped = []
+
+    class Streaming(Echo):
+        def complete(self, system: str, messages: list[Message], points: list[int]) -> Reply:
+            t.hook("text_delta", "late preview")
+            release.wait(3)
+            return super().complete(system, messages, points)
+
+    session._provider = Streaming()
+    with terminal(monkeypatch) as (pipe, stream):
+        t = tui.Terminal(session)
+        idle_timeout = t.session.app.ttimeoutlen
+        original = tui.live_markdown
+
+        def render(text: str, width: int, rows: int) -> FormattedText:
+            pipe.send_text("ab\x1b[DX\x1b")  # Move left, insert X, then press Esc.
+            stopped.append(t.stop.wait(0.25))
+            return original(text, width, rows)
+
+        def rendered(app: Application[str]) -> None:
+            if stopped and not t._rendering:
+                release.set()
+            if not t.running and not app.is_done:
+                app.exit(result="")
+
+        monkeypatch.setattr(tui, "live_markdown", render)
+        t.session.app.after_render += rendered
+        t.turn("question")
+        assert stopped == [True] and t.phase == "已停止"
+        assert "late preview" not in stream.getvalue()
+        assert t._draft == "aXb"
+        assert t.session.app.ttimeoutlen == idle_timeout
 
 
 @pytest.mark.parametrize("fence", ["```", "~~~~"])
