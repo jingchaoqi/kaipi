@@ -393,9 +393,10 @@ This is terminal presentation only and never changes conversation data or model 
 
 On a tty, `kaipi/tui.py` uses prompt_toolkit to keep the input and status bar at
 the bottom while the agent's output scrolls above them. Esc stops the active turn.
-The TUI pauses previews as soon as it receives an incomplete key sequence.
-During a turn it allows 20 ms for an arrow or paste sequence to continue.
-A lone Esc cancels the turn and discards any outstanding preview.
+The TUI checks for pending input before displaying a prepared Markdown preview.
+It keeps the last visible frame while the terminal distinguishes a lone Esc
+from an arrow or paste sequence (20 ms during a turn). Esc cancels the turn
+and discards outstanding previews, including those already rendered offscreen.
 Core emits transient `text_delta` events for visible model text. The existing `text`
 events still carry whole blocks. Neither intermediate reasoning nor tool arguments
 are previews. The TUI renders the visible tail in a worker, carrying forward the

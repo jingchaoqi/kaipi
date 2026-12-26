@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import asyncio
 import re
+import select
 import threading
 import time
 from collections.abc import Callable, Iterable
+from copy import copy
 from dataclasses import dataclass
 from functools import partial
 from io import StringIO
@@ -37,6 +39,7 @@ from prompt_toolkit.layout import Float, FloatContainer, HSplit, Layout, Window
 from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.layout.dimension import Dimension
 from prompt_toolkit.layout.menus import CompletionsMenu
+from prompt_toolkit.output.vt100 import Vt100_Output
 from prompt_toolkit.patch_stdout import patch_stdout
 from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import get_cwidth
@@ -405,13 +408,20 @@ class _PromptInput:
     pending: bool = False
 
     def read_keys(self) -> list[KeyPress]:
-        keys = self.source.read_keys()
-        self.pending = not keys  # Input arrived but no complete key yet.
-        return keys
+        # Even a batch of complete keys can end in an undecoded Esc.
+        self.pending = True
+        return self.source.read_keys()
 
     def flush_keys(self) -> list[KeyPress]:
         self.pending = False
         return self.source.flush_keys()
+
+    def readable(self) -> bool:
+        """A repaint can run before the event loop dispatches input."""
+        try:
+            return bool(select.select([self.source], [], [], 0)[0])
+        except (OSError, ValueError, NotImplementedError):
+            return False  # Some terminals have no selectable descriptor.
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.source, name)
@@ -437,7 +447,7 @@ class Terminal:
         self._title = ""
         self._text: list[str] = []
         self._draft_answer = ""
-        self._preview = FormattedText()
+        self._preview = self._prepared = FormattedText()
         self._preview_key = ("", 0, 0)
         self._rendering = False
         self._intent = ""
@@ -869,25 +879,50 @@ class Terminal:
             await asyncio.sleep(1 / FPS)
         app.invalidate()
 
+    def _paint_preview(self, app: Application[str]) -> None:
+        """Keep a new frame off the tty until layout and screen diff are complete."""
+        previous, self._preview = self._preview, self._prepared
+        if not isinstance(app.output, Vt100_Output):
+            return
+        # A discarded diff must also leave the renderer at the last visible frame.
+        renderer = copy(app.renderer)
+        frame = StringIO()
+        app.renderer.output = Vt100_Output(frame, app.output.get_size)
+
+        def publish(app: Application[str]) -> None:
+            app.after_render -= publish
+            app.renderer.output = renderer.output
+            if self._keys.readable() or self._preview_paused:
+                app.renderer, self._preview = renderer, previous
+                return
+            app.output.write_raw(frame.getvalue())
+            app.output.flush()
+
+        app.after_render += publish
+
     def _refresh_preview(self, app: Application[str]) -> None:
         """Repaint just the visible tail. Only the final answer enters scrollback."""
         text = self._draft_answer
         if not text:
             if self._preview_key[2]:
-                self._preview = FormattedText()
+                self._preview = self._prepared = FormattedText()
                 self._preview_key = ("", 0, 0)
             return
+        if self._preview_paused:
+            return
+        if self._preview is not self._prepared:
+            self._paint_preview(app)
         size = app.output.get_size()
         width, rows = max(1, size.columns - 1), max(1, size.rows - QUEUE_LIMIT - 8)
         key = (text, width, rows)
-        if key == self._preview_key or self._rendering or self._preview_paused:
+        if key == self._preview_key or self._rendering:
             return
 
         async def render() -> None:
             try:
                 preview = await asyncio.to_thread(live_markdown, text, width, rows)
-                if not self._preview_paused and self._draft_answer.startswith(text):
-                    self._preview, self._preview_key = preview, key
+                if self._draft_answer.startswith(text):
+                    self._prepared, self._preview_key = preview, key
                     app.invalidate()
                 await asyncio.sleep(0.05)
             finally:

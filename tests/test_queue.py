@@ -586,7 +586,46 @@ def test_split_arrow_pauses_preview_without_cancelling(
         assert not t.session.input.read_keys() and t._preview_paused
         pipe.send_text("[A")
         assert [k.key for k in t.session.input.read_keys()] == ["up"]
+        assert not t.session.input.flush_keys()
         assert not t._preview_paused and not t.stop.is_set()
+
+
+@pytest.mark.parametrize("prefix", ["", "draft"])
+def test_esc_freezes_the_last_painted_preview(
+    session: core.Session, monkeypatch: pytest.MonkeyPatch, prefix: str
+) -> None:
+    with terminal(monkeypatch) as (pipe, stream):
+        t = tui.Terminal(session)
+        app = t.session.app
+        t.running = True
+        app.ttimeoutlen = 0.02
+
+        async def check() -> None:
+            task = asyncio.create_task(t.session.prompt_async())
+            try:
+                await until(lambda: app.is_running)
+                t.hook("text_delta", "visible")
+                app.invalidate()
+                await until(lambda: "visible" in stream.getvalue() and not t._rendering)
+
+                # Press Esc during layout, after the next preview is ready.
+                def press(_: Application[str]) -> None:
+                    if "late" in fragment_list_to_text(t._preview):
+                        app.before_render -= press
+                        pipe.send_text(prefix + "\x1b")
+
+                app.before_render += press
+                t.hook("text_delta", " late")
+                app.invalidate()
+                await until(t.stop.is_set)
+                assert t.session.default_buffer.text == prefix
+                assert "late" not in stream.getvalue()
+                assert fragment_list_to_text(t._preview).strip() == "visible"
+            finally:
+                app.exit(result="")
+                await task
+
+        asyncio.run(check())
 
 
 def test_esc_stops_mid_render_without_publishing_late_text(

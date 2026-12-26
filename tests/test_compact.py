@@ -79,8 +79,8 @@ def test_compact_n5_only_replaces_its_own_path_and_round_trips(session: core.Ses
         "messages": ctx.messages,
     }
     assert "handoff" in "\n".join(views.cmd_raw(session))
-    status = "\n".join(views.cmd_status(session))
-    assert "已压缩" in status and "S1" not in status
+    usage = next(row for row in views.cmd_status(session) if row.lstrip().startswith(tr("上下文")))
+    assert tr("已压缩") in usage and "S1" not in usage
     resumed = core.Session(session.cwd)
     assert resumed.inspect_context("next") == ctx
     restored = []
