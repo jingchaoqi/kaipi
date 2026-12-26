@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from prompt_toolkit.application import Application, run_in_terminal
+from prompt_toolkit.data_structures import Size
 from prompt_toolkit.formatted_text import FormattedText, fragment_list_to_text, to_formatted_text
 
 from kaipi import attachments, command_ui, context, core, graph, ledger, tui
@@ -161,37 +162,50 @@ def test_queue_previews_are_single_lines_and_commands_cannot_queue(
 
 
 @pytest.mark.parametrize("language", ["zh", "en"])
-def test_queue_header_and_pause_keep_input_position_without_capacity_counter(
+def test_queue_grows_above_the_editor_and_keeps_the_latest_preview(
     session: core.Session, monkeypatch: pytest.MonkeyPatch, language: str
 ) -> None:
     from kaipi import settings
 
     settings.save({"language": language})
-    with terminal(monkeypatch):
+    with terminal(monkeypatch) as (pipe, _):
         t = tui.Terminal(session)
+        app = t.session.app
+        monkeypatch.setattr(app.output, "get_size", lambda: Size(rows=12, columns=90))
 
         async def check() -> None:
             drawn = asyncio.Event()
-            t.session.app.after_render += lambda _: drawn.set()
+            app.after_render += lambda _: drawn.set()
             task = asyncio.create_task(t.session.prompt_async())
 
-            async def position() -> int:
+            async def draw() -> list[str]:
                 drawn.clear()
-                t.session.app.invalidate()
+                app.invalidate()
                 await asyncio.wait_for(drawn.wait(), 3)
-                screen = t.session.app.renderer.last_rendered_screen
+                screen = app.renderer.last_rendered_screen
                 assert screen is not None
-                return screen.get_cursor_position(t.session.layout.current_window).y
+                # The layout grows upward, so compare absolute terminal rows.
+                cursor = screen.get_cursor_position(t.session.layout.current_window)
+                assert app.renderer.rows_above_layout + cursor.y == app.output.get_size().rows - 4
+                return [
+                    "".join(screen.data_buffer[y][x].char for x in range(90)).strip()
+                    for y in range(cursor.y - 1)
+                ]
 
             try:
-                await until(lambda: t.session.app.is_running)
-                initial = await position()
-                assert not fragment_list_to_text(t.queue_rows())
-                for count, paused in ((1, False), (3, False), (3, True), (0, True)):
+                await until(lambda: app.is_running)
+                app.renderer.report_absolute_cursor_row(8)
+                assert await draw() == []  # No reserved rows after a completed answer.
+                t.hook("text_delta", "line  \n" * 16 + "latest")
+                await draw()
+                await until(lambda: bool(t._preview))
+                states = ((0, False), (1, False), (2, False), (3, False), (3, True), (0, True))
+                for count, paused in states:
                     t.pending = [tui.QueuedInput(f"message {i}", {}) for i in range(count)]
                     t.paused = paused
-                    assert await position() == initial
                     rows = fragment_list_to_text(t.queue_rows())
+                    expected_rows = ["latest", *(row.strip() for row in rows.splitlines())]
+                    assert (await draw())[-len(expected_rows) :] == expected_rows
                     hint = fragment_list_to_text(to_formatted_text(t.toolbar()))
                     assert all(f"{n}/3" not in rows + hint for n in range(4))
                     if count:
@@ -202,8 +216,14 @@ def test_queue_header_and_pause_keep_input_position_without_capacity_counter(
                         assert len(rows.splitlines()) == count + 1
                     else:
                         assert not rows
+                t.pending = [tui.QueuedInput("queued", {})] * 3
+                pipe.send_text("/")
+                await until(lambda: t.session.default_buffer.complete_state is not None)
+                assert "latest" in await draw()
+                monkeypatch.setattr(app.output, "get_size", lambda: Size(rows=9, columns=90))
+                assert "/help" in (await draw())[0]
             finally:
-                t.session.app.exit(result="")
+                app.exit(result="")
                 await task
 
         asyncio.run(check())

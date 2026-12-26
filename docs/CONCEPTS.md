@@ -404,14 +404,14 @@ opening fence and language of long code blocks. The tool summary or final answer
 replaces this preview above the editor. Piped sessions print chunks once.
 Only the assembled reply goes into the node. No preview events are persisted.
 The TUI alone owns a FIFO queue of up to three waiting questions (including `/explore`),
-excluding the active turn. Four reserved rows above the input show a descriptive header
-and up to three message previews (slash completion may reuse this space when empty).
-The header says messages run in order after this turn, or that the queue is paused; no
-capacity counter is displayed. An empty queue hides its text while keeping the space.
+excluding the active turn. An empty queue occupies no rows. A nonempty queue grows
+upward from the input, using one header row and one row per message. The header
+indicates automatic dispatch or a pause, without a capacity counter. The editor and
+toolbar stay anchored while the preview keeps the latest lines in view.
 Long or multiline previews are shortened, while the submitted text and attachment snapshots
 remain intact. Submitting to a full queue shows the three-message limit in the existing
 hint area and leaves text and attachments untouched. Editing or freeing a slot clears
-this reminder without inserting conversation output or changing the layout height.
+this reminder without inserting conversation output.
 Up withdraws the newest waiting message and its attachments into the editor, replacing
 the current draft; repeated Up
 withdraws further messages, then falls back to normal history/completion navigation.

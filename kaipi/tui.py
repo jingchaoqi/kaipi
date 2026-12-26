@@ -86,6 +86,7 @@ PHASES = (
     "未完成",
 )
 PHASE_WIDTH = 8  # Chinese uses four full-width characters; English is measured at render time.
+EDITOR_ROWS = 5  # Two prompt rows and the three-line toolbar.
 QUEUE_LIMIT = 3
 QUEUE_FULL = "最多可排队 3 条消息，当前输入已保留 · ↑ 撤回最新排队消息"
 
@@ -123,7 +124,10 @@ def live_markdown(text: str, width: int, rows: int) -> FormattedText:
             lines.insert(0, opening)
     body = "\n".join(line[-width * rows :] for line in lines)
     rendered = markdown(body, width, indent=min(2, width - 1))
-    return to_formatted_text(ANSI("\n".join(rendered.splitlines()[-rows:])))
+    preview = to_formatted_text(ANSI("\n".join(rendered.splitlines()[-rows:])))
+    # Keep the newest line visible when the queue takes space from the preview.
+    preview.append(("[SetCursorPosition]", ""))
+    return preview
 
 
 def short_line(text: str, width: int, *, collapse: bool = True) -> str:
@@ -427,6 +431,15 @@ class _PromptInput:
         return getattr(self.source, name)
 
 
+class _Editor(HSplit):
+    """Keep the prompt and toolbar intact when the preview and menu compete for space."""
+
+    def preferred_height(self, width: int, max_available_height: int) -> Dimension:
+        height = super().preferred_height(width, max_available_height)
+        height.min = min(EDITOR_ROWS, height.preferred)
+        return height
+
+
 class Terminal:
     def __init__(self, s: core.Session) -> None:
         self.s = s
@@ -601,6 +614,7 @@ class Terminal:
             if isinstance(container, FloatContainer):
                 floats.extend(f for f in container.floats if not f.ycursor)
                 container.floats = []
+
         self.session.layout.container = FloatContainer(
             HSplit(
                 [
@@ -612,15 +626,8 @@ class Terminal:
                     ),
                     Window(),
                     CompletionsMenu(max_height=menus.MAX_ROWS, scroll_offset=1),
-                    Window(
-                        FormattedTextControl(self.queue_rows),
-                        height=lambda: (
-                            QUEUE_LIMIT + 1
-                            if self.pending or self.session.default_buffer.complete_state is None
-                            else 0
-                        ),
-                    ),
-                    prompt_layout,
+                    Window(FormattedTextControl(self.queue_rows), height=self._queue_height),
+                    _Editor([prompt_layout]),
                 ]
             ),
             floats,
@@ -782,6 +789,14 @@ class Terminal:
     def message(self) -> ANSI:
         return ANSI(f"{self.rule()}\n{self.label()}")
 
+    def _queue_height(self) -> int:
+        if not self.pending:
+            return 0
+        available = self.session.output.get_size().rows - EDITOR_ROWS
+        if self.session.default_buffer.complete_state is not None:
+            available -= 1  # Even a short terminal needs one row for the selected command.
+        return min(len(self.pending) + 1, max(0, available))
+
     def queue_rows(self) -> FormattedText:
         if not self.pending:
             return FormattedText([])
@@ -913,7 +928,7 @@ class Terminal:
         if self._preview is not self._prepared:
             self._paint_preview(app)
         size = app.output.get_size()
-        width, rows = max(1, size.columns - 1), max(1, size.rows - QUEUE_LIMIT - 8)
+        width, rows = max(1, size.columns - 1), max(1, size.rows - EDITOR_ROWS)
         key = (text, width, rows)
         if key == self._preview_key or self._rendering:
             return
