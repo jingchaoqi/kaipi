@@ -1736,7 +1736,7 @@ def test_graft_deduplicates_aliases_and_allows_removal(repo: Path) -> None:
     with pytest.raises(ValueError, match="N2"):
         views.verb(s, views.parse_slash("/graft 2"))
     result = CliRunner().invoke(cli.app, ["graft", "N2", "--remove", "--depth", "leaf"])
-    assert result.exit_code != 0 and "--remove" in result.output
+    assert result.exit_code != 0 and "--remove" in views.plain(result.output)
     assert s.cursor_path.read_bytes() == before
     assert [g.src_id for g in s.inspect_context("next").grafts] == [first, second]
     views.verb(s, views.parse_slash("/graft N2 --remove"))
