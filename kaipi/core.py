@@ -6,7 +6,7 @@ import json
 import os
 import sys
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import nullcontext
 from dataclasses import dataclass
 from functools import wraps
@@ -231,7 +231,7 @@ class Session:
         self._saved = self._cursor().at(self.log.path.name)
         node = self.log.state.nodes.get(self._saved.leaf or "")
         self.leaf = node.id if node and node.status == "live" else graph.trunk(self.log.state)
-        self.pending = list({e.src_id: e for e in self._saved.pending}.values())
+        self.pending = list(self._saved.pending)
 
     def _switch(self, path: Path) -> None:
         """`/resume` inside a session: open another log in place."""
@@ -379,15 +379,15 @@ class Session:
         for edge in self.pending:
             context.render_graft(self.log.state if state is None else state, edge, leaf)
 
-    def _unique_sources(self, edges: list[ReferenceEdge]) -> None:
-        seen: set[str] = set()
+    def _unique_sources(
+        self, edges: list[ReferenceEdge], staged: Iterable[ReferenceEdge] = ()
+    ) -> None:
+        seen = {edge.src_id for edge in staged}
         for edge in edges:
             if edge.src_id in seen:
+                node = self.name(edge.src_id)
                 raise ValueError(
-                    tr(
-                        "{node} 已在待嫁接列表中，可用 /graft {node} --remove 移除",
-                        node=self.name(edge.src_id),
-                    )
+                    tr("{node} 已在待嫁接列表中，可用 /graft {node} --remove 移除", node=node)
                 )
             seen.add(edge.src_id)
 
@@ -418,7 +418,7 @@ class Session:
     def graft(self, ref: str, depth: Depth, tools: list[str]) -> dict[Depth, int]:
         src = self.resolve(ref)
         edge = ReferenceEdge(src_id=src, dst_id="", depth=depth, include_tool_outputs=tools)
-        self._unique_sources([*self.pending, edge])
+        self._unique_sources([edge], staged=self.pending)
         sizes = ledger.graft_preview(self.log.state, self.leaf, edge, self.provider.count_tokens)
         self.pending.append(edge)
         self.save()

@@ -86,15 +86,19 @@ def test_each_session_keeps_its_own_cursor_and_grafts(tmp_path: Path) -> None:
     a = core.Session(tmp_path, new=True)
     b = Builder(a.log)
     root = b.node(None, "root")
-    main, side = b.node(root, "main"), b.node(root, "explore")
+    main = b.node(root, "main", tool=("t1", "printf result", "result"))
+    side = b.node(root, "explore")
+    extra = b.node(root, "extra")
     a.pin(main)
     a.go(side)
-    a.stage([ReferenceEdge(src_id=main, dst_id="", depth="branch")])
     first = a.log.path
     # The v0.5.0 cursor stored one position and allowed duplicate sources.
-    old = ReferenceEdge(src_id=main, dst_id="")
+    a.pending = [
+        ReferenceEdge(src_id=main, dst_id="", depth="leaf", include_tool_outputs=["t1"]),
+        ReferenceEdge(src_id=main, dst_id="", depth="branch"),
+    ]
     a.cursor_path.write_text(
-        core.Cursor(session=first.name, leaf=side, pending=[old, *a.pending]).model_dump_json(
+        core.Cursor(session=first.name, leaf=side, pending=a.pending).model_dump_json(
             exclude_unset=True
         )
     )
@@ -109,6 +113,33 @@ def test_each_session_keeps_its_own_cursor_and_grafts(tmp_path: Path) -> None:
     assert other.leaf == root2 and not other.pending
     reopened = core.Session(tmp_path, resume=first.stem)
     assert reopened.leaf == side and reopened.pending == a.pending
+    reopened._provider = Echo()
+    with pytest.raises(ValueError, match="N2"):
+        reopened.graft("2", "leaf", [])
+    reopened.graft(extra, "leaf", [])
+    assert reopened.pending[:-1] == a.pending
+    reopened.ungraft("N2")
+    assert [e.src_id for e in reopened.pending] == [extra]
+
+
+def test_retry_preserves_repeated_grafts_from_v050(tmp_path: Path) -> None:
+    s = core.Session(tmp_path, new=True)
+    b = Builder(s.log)
+    root = b.node(None, "root")
+    side = b.node(root, "side")
+    s.pin(root)
+    s.pending = [ReferenceEdge(src_id=side, dst_id="", depth="leaf")] * 2
+    expected = s.inspect_context("question").grafts
+    stop = threading.Event()
+    stop.set()
+    with pytest.raises(agent.Interrupted):
+        core.run_input(s, "question", stop=stop)
+
+    restored = core.Session(tmp_path)
+    restored._provider = Echo()
+    nid, _ = restored.retry()
+    assert restored.log.state.nodes[nid].grafts == expected
+    assert not restored.pending
 
 
 def test_independent_writers_cannot_append_from_stale_state(tmp_path: Path) -> None:

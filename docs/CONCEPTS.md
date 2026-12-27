@@ -168,11 +168,11 @@ acyclic by construction. Depth:
 `--with-tool <tool_use id>` includes specific tool outputs (a failing test log, say).
 That is the only exception to "grafts carry conclusions, not transcripts".
 
-Grafting an ancestor or an already staged source is rejected, including aliases
-of the same node. Bare `/graft` opens the source picker. `/graft N3 --remove`
-withdraws only that pending source. Invalid arguments leave the selection intact.
-For repeated sources in older cursors, the latest pending choice wins.
-Completed grafts and original requests remain frozen.
+New grafts reject ancestors and duplicate sources, including aliases of the same node.
+Restoring a session preserves every pending selection in order, including repeated
+sources in older cursors, so retries keep the original request. Bare `/graft` opens
+the source picker. `/graft N3 --remove` withdraws all pending selections for N3.
+Invalid arguments leave the selection intact. Completed grafts stay frozen.
 
 ## 3. Trunk and explorations
 
