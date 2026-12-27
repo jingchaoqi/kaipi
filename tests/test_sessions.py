@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from prompt_toolkit.application import Application, create_app_session
@@ -331,6 +332,46 @@ def test_empty_session_with_incomplete_tail_survives_cleanup(session: core.Sessi
     path.write_bytes(original)
     core.Session(session.cwd, new=True)
     assert path.read_bytes() == original
+
+
+def test_session_menu_reuses_only_unchanged_rows(session: core.Session) -> None:
+    session.rename("first")
+    core.run_input(session, "private question")
+    path = session.log.path
+    session.new()
+    session.rename("second")
+    core.run_input(session, "another question")
+    assert b"private question" not in session.cursor_path.read_bytes()
+    with patch.object(Log, "open", wraps=Log.open) as read:
+        fresh = core.Session(session.cwd, new=True)
+        fresh.close()
+        rows = dict(views.session_rows(session.cwd))
+        assert "first" in rows[path] and "second" in rows[session.log.path]
+        read.assert_not_called()
+        Log(path).append(SessionRenamed(name="renamed"))
+        for _ in range(2):
+            assert "renamed" in dict(views.session_rows(session.cwd))[path]
+        read.assert_called_once_with(path)
+        assert session.resume(path.stem)
+        assert read.call_count == 2  # opening still validates the entire log
+        path.write_bytes(path.read_bytes() + b"broken\n")
+        assert "无法读取" in dict(views.session_rows(session.cwd))[path]
+        with pytest.raises(ValueError):
+            session.resume(path.stem)
+
+
+def test_legacy_session_menu_is_read_only_and_does_not_store_input(session: core.Session) -> None:
+    session.leaf = Builder(session.log).node(None, "private opening")
+    path = session.log.path
+    raw = core.Cursor(session=path.name, leaf=session.leaf).model_dump_json(exclude_unset=True)
+    session.cursor_path.write_text(raw)
+    with patch.object(Log, "open", wraps=Log.open) as read:
+        for _ in range(2):
+            assert "private opening" in dict(views.session_rows(session.cwd))[path]
+        read.assert_called_once_with(path)
+    assert session.cursor_path.read_text() == raw
+    core.Session(session.cwd).save()
+    assert b"private opening" not in session.cursor_path.read_bytes()
 
 
 def test_invalid_message_in_otherwise_valid_session(session: core.Session) -> None:

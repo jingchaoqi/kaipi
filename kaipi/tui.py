@@ -1220,7 +1220,7 @@ def loop(s: core.Session) -> None:
         following = ""
         try:
             if line.startswith("/"):
-                previous = s.log.path
+                log_id = id(s.log)  # avoid retaining the old transcript after a switch
                 cmd = views.parse_slash(line)
                 name = cmd.name
                 if name == "update" and (
@@ -1257,7 +1257,7 @@ def loop(s: core.Session) -> None:
                     return
                 elif name == "new":
                     t = Terminal(s)
-                elif s.log.path != previous:
+                elif id(s.log) != log_id:
                     cli.clear_terminal()
                     t = Terminal(s)
                     t.replay()

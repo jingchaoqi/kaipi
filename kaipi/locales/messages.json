@@ -928,8 +928,16 @@
     "en": "estimated savings ${money:.4f}"
   },
   "{v0} is not live; restore it first": {
-    "zh": "{v0} 已归档或废弃，请先恢复",
-    "en": "{v0} is not live; restore it first"
+    "zh": "{v0} 已归档，请先用 /restore {v0} 恢复",
+    "en": "{v0} is archived. Run /restore {v0} first."
+  },
+  "{node} 已废弃，无法对其执行此操作": {
+    "zh": "{node} 已废弃，无法对其执行此操作",
+    "en": "This action is unavailable for discarded node {node}."
+  },
+  "{node} 中找不到工具输出 {ids}": {
+    "zh": "{node} 中找不到工具输出 {ids}",
+    "en": "No matching tool output in {node} for {ids}."
   },
   "at {v0} ({kind}); next input opens a branch here": {
     "zh": "已到达 {v0}（{kind}）；下一条输入从此继续",
@@ -1382,6 +1390,10 @@
   "输入 /retry 可重新运行上一轮。": {
     "zh": "输入 /retry 可重新运行上一轮。",
     "en": "Enter /retry to run the last turn again."
+  },
+  "本轮运行过命令，已有改动会保留。重试可能重复执行，请先检查工作区。": {
+    "zh": "本轮运行过命令，已有改动会保留。重试可能重复执行，请先检查工作区。",
+    "en": "Commands may have changed your workspace. Check it before retrying. Changes persist and commands may run again."
   },
   "重新运行最新一轮，保留原始输入，不带入旧回复": {
     "zh": "重新运行最新一轮，保留原始输入，不带入旧回复",

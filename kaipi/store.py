@@ -6,6 +6,7 @@ import codecs
 import json
 import os
 import re
+from functools import cached_property
 from pathlib import Path
 
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
@@ -54,13 +55,15 @@ class State(BaseModel):
     summaries: list[tuple[str, Usage]] = Field(default_factory=list)
     titles: list[tuple[str, Usage]] = Field(default_factory=list)
 
+    @cached_property
+    def labels(self) -> dict[str, str]:
+        """Number once per folded state. Appending replaces the state and its labels."""
+        return {nid: f"N{i}" for i, nid in enumerate(self.nodes, 1)}
+
     def label(self, node_id: str | None) -> str:
-        """What people see and type: N1, N2, ... in creation order. The ULID stays the
-        identity in the log and the API; the number is derived, never stored."""
         if node_id is None:
             return "root"
-        ids = list(self.nodes)
-        return f"N{ids.index(node_id) + 1}" if node_id in self.nodes else node_id[-6:]
+        return self.labels.get(node_id, node_id[-6:])
 
     def find(self, ref: str) -> str | None:
         """`N3`, `n3` or `3` by number; otherwise a prefix or suffix of the internal id."""

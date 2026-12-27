@@ -28,6 +28,8 @@ Status: `live` (part of context), `archived` (out of context, reversible; archiv
 subtree is one atomic operation), `aborted` (the turn stopped or failed: out of context
 for good, still billed), `tombstone` (permanent; one line remains).
 
+Only live nodes can be selected or pinned. Archive and restore count only nodes
+that change status. Both reject discarded targets and skip discarded descendants.
 Restore the highest archived ancestor first. Restoring a descendant alone is
 rejected before any change. When replaying older logs with a partial restore,
 descendants stay archived until that ancestor is restored. The log is untouched.
@@ -140,7 +142,9 @@ retry. Reported usage is billed, but a cancelled summary is never cached.
 An exploration retry leaves the trunk in place. A successful trunk retry pins the new
 node as trunk; failure leaves the previous valid trunk in place. The cursor follows the
 new result, or returns to the original parent on failure. Costs and historical attempts
-remain in the append-only log; filesystem changes are not automatically undone. Retry
+remain in the append-only log. The `aborted` event sets `command_started` if the turn
+reached command execution. The terminal then warns that changes persist and retrying
+may run commands again. A proposed tool call alone triggers no warning. Retry
 uses the currently selected model. A running turn, changed cursor/trunk or pending grafts,
 archived target, or missing original input is rejected before execution. Older nodes
 recover input, graft snapshots and execution role from their frozen payload and prior log
@@ -166,6 +170,8 @@ acyclic by construction. Depth:
 - `branch`: every node after the common ancestor, inlined; tool outputs still omitted.
 
 `--with-tool <tool_use id>` includes specific tool outputs (a failing test log, say).
+Preview and staging require every requested result to exist on the source node,
+even at branch depth. A missing ID rejects the entire selection before saving.
 That is the only exception to "grafts carry conclusions, not transcripts".
 
 New grafts reject ancestors and duplicate sources, including aliases of the same node.
@@ -201,8 +207,9 @@ it was already sharing with its old sibling.
 The cursor is separate from the trunk - one is where you are, the other is what you are
 building on - but pinning moves the cursor onto the pinned node. A turn is an exploration
 when the cursor is not on the trunk leaf, so a pin that left the cursor behind would make
-the very next turn a read-only exploration of the branch just abandoned. When the pinned
-node is not live the pin is stale, the heuristic trunk stands, and the cursor stays put.
+the very next turn a read-only exploration of the branch just abandoned. Archiving
+an existing pin leaves it stale and the heuristic selects the trunk until the pin
+is restored or replaced.
 
 ## 4. Context assembly (deterministic)
 
@@ -378,10 +385,19 @@ sessions restores the saved position or falls back to the live trunk.
 Cursor writes use an atomic replacement. If a command fails before replacement, its
 in-memory selection is restored; if replacement committed before an interruption, the
 committed selection is retained. Already appended events and filesystem work are not
-rolled back. A completed
-turn stays available in memory and in the log even if its final cursor save fails.
-Session discovery marks unreadable logs individually. New sessions skip them during
-empty-log cleanup. Explicitly opening an unreadable session reports the file name
+rolled back. Each position records the next log sequence number at save time.
+New sessions and older cursors establish this boundary before their first turn.
+If a newer turn reached the log before the cursor was saved, reopening recovers
+its result. Success selects the new node and consumes the grafts. An interrupted
+attempt selects its parent with the original grafts. A later explicit selection
+takes precedence. Opening old sessions alone never rewrites their position.
+For the session menu, normal cursor saves also cache named sessions' titles and
+turn counts in `rows`. A change to log size, modification time or change time
+invalidates that entry. Older or unnamed logs are checked on demand with a bounded
+in-memory cache. No messages or attachments are copied into the menu cache on disk.
+Selecting a session always opens and validates its log. Empty-session cleanup can
+skip known positions but must verify emptiness from the log before deletion.
+Session discovery marks unreadable logs individually. Opening one reports the file name
 and leaves the active log and cursor untouched. Partial final lines retain their
 existing deferred repair on append. The agent validates model messages before
 logging them. Replay skips malformed messages in older aborted attempts while
@@ -596,8 +612,10 @@ Core also takes a non-blocking OS lock on `.kaipi/write.lock` for a workspace
 mutation or a whole turn, including the cursor save. On exit Core discards
 empty sessions under that lock, except during an update. Independent readers can
 still inspect the log. A competing writer or a client with an outdated log offset
-or session position gets `BusyError` before doing work. Reopen stale sessions
-before writing. Log appends also check the end offset under an exclusive file lock.
+or session position gets `BusyError` before doing work. Under the same lock,
+`resume` can reload a stale session in place or switch sessions. Closing a stale
+client skips both saving and empty-log cleanup. Log appends also check the end
+offset under an exclusive file lock.
 
 Entering an existing CLI session (`-r`, `-c` or `/resume`) replays the stored
 root-to-cursor conversation before showing the input prompt.
@@ -666,7 +684,9 @@ retains title, short ID, time and turn count, and truncates long rows to termina
 Plain/piped input retains the numbered fallback; `/resume <id>` still works directly.
 
 Resuming (including after `/update`) replays the saved root-to-cursor transcript without
-model calls or tool execution. Each turn includes its saved usage and cost at the loaded
+model calls or tool execution. Replay resolves trunk membership and the display language
+once per transcript. Node labels are derived once per folded state, in creation order.
+Each turn includes its saved usage and cost at the loaded
 prices, its current trunk/branch classification, and its own recorded context size rather
 than the latest trunk's burden. Replay does not write events or add usage to the ledger.
 

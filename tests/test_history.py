@@ -6,13 +6,14 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from prompt_toolkit.application import create_app_session
 from prompt_toolkit.output import DummyOutput
 from typer.testing import CliRunner
 
-from kaipi import cli, context, core, history, ledger, settings, tui, update
+from kaipi import cli, context, core, graph, history, i18n, ledger, settings, tui, update
 from kaipi.attachments import TAG as ATTACHMENT_TAG
 from kaipi.model import NodeCompleted, TrunkPinned, Usage
 from kaipi.store import Log
@@ -47,11 +48,17 @@ def test_replay_is_read_only_and_follows_the_saved_branch(session: core.Session)
     state = session.log.state.model_copy(deep=True)
     usage = ledger.report(state, session.pricing).usage
     events: list[tuple[str, str]] = []
-    history.replay(
-        session,
-        lambda node, text: events.append((node + ">", text)),
-        lambda kind, text: events.append((kind, text)),
-    )
+    with (
+        patch.object(graph, "trunk", wraps=graph.trunk) as trunk,
+        patch.object(i18n, "language", wraps=i18n.language) as language,
+    ):
+        history.replay(
+            session,
+            lambda node, text: events.append((node + ">", text)),
+            lambda kind, text: events.append((kind, text)),
+        )
+        trunk.assert_called_once()
+        language.assert_called_once()
     assert events == [
         ("root>", "first question"),
         ("text", "**first answer**"),
@@ -147,15 +154,21 @@ def test_terminal_history_reuses_message_and_markdown_rendering(
 
 
 @pytest.mark.parametrize("interactive", [False, True])
+@pytest.mark.parametrize("same_session", [False, True])
 def test_resume_inside_session_renders_selected_history(
     session: core.Session,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     interactive: bool,
+    same_session: bool,
 ) -> None:
     old = session.log.path
-    fresh = core.Session(session.cwd, new=True)
-    fresh.save()
+    fresh = core.Session(session.cwd, new=not same_session)
+    if same_session:
+        session.go("N3")  # another client moved the cursor on the same log
+        monkeypatch.setattr(cli, "_open", lambda *_: fresh)
+    else:
+        fresh.save()
     if interactive:
         inputs = iter([f"/resume {old.stem}", "/quit"])
         monkeypatch.setattr(tui.Terminal, "prompt", lambda *_: next(inputs))
@@ -166,8 +179,8 @@ def test_resume_inside_session_renders_selected_history(
         result = CliRunner().invoke(cli.app, [], input=f"/resume {old.stem}\n/quit\n")
         assert result.exit_code == 0, result.output
         output = result.output
-    assert "first question" in output and "restored answer" in output
-    assert "other branch question" not in output
+    assert "first question" in output and output.count("restored answer") == 1
+    assert ("other branch answer" in output) == same_session
 
 
 def test_attachment_data_and_thinking_are_not_replayed(session: core.Session) -> None:

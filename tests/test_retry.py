@@ -13,6 +13,34 @@ from tests.conftest import Builder
 from tests.test_agent import FakeProvider, call, text
 
 
+@pytest.mark.parametrize("outcome", ["cancelled", "failed", "refused", "completed"])
+def test_retry_warning_only_after_an_unfinished_turn_started_commands(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], outcome: str
+) -> None:
+    s = core.Session(tmp_path, new=True)
+    s.rename("warning")
+    reply = call("tool", "echo run >> log")
+    if outcome == "refused":
+        reply.stop_reason = "refusal"
+    s._provider = FakeProvider(
+        [reply, text("done", "max_tokens" if outcome == "failed" else "end_turn")]
+    )
+
+    def show(kind: str, value: str) -> None:
+        if kind == "out" and outcome == "cancelled":
+            s.stop()
+        cli.print_hook(kind, value)
+
+    try:
+        cli.run_input(s, "work", show)
+    except (agent.Interrupted, agent.Failed) as err:
+        cli.after_abort(s, err)
+    shown = capsys.readouterr().out
+    assert (tmp_path / "log").exists() == (outcome != "refused")
+    assert shown.count("重复执行") == int(outcome in ("failed", "cancelled"))
+    assert shown.count("/retry") == int(outcome != "completed")
+
+
 @pytest.mark.parametrize("legacy", [False, True])
 @pytest.mark.parametrize("explore", [False, True])
 @pytest.mark.parametrize("outcome", ["completed", "failed", "cancelled"])

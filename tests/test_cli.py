@@ -120,12 +120,24 @@ def test_invalid_graft_leaves_session_usable(repo: Path, args: str) -> None:
 
 
 def test_graft_accepts_tool_ids_before_depth(repo: Path) -> None:
+    from tests.test_agent import FakeProvider, call, text
+
+    s = core.Session(repo, new=True)
+    s.rename("graft")
+    s._provider = FakeProvider(
+        [text("ok"), call("t1", "echo one"), call("t2", "echo two"), text("ok")]
+    )
+    core.run_input(s, "root")
+    core.run_input(s, "side")
     result = CliRunner().invoke(
-        cli.app, [], input="root\nside\n/go N1\n/graft N2 --with-tool t1 t2 --depth branch\n/quit\n"
+        cli.app, ["-c"], input="/go N1\n/graft N2 --with-tool t1 t2 --depth branch\n/quit\n"
     )
     assert result.exit_code == 0
-    (edge,) = core.Session(repo).pending
+    s = core.Session(repo)
+    (edge,) = s.pending
     assert edge.depth == "branch" and edge.include_tool_outputs == ["t1", "t2"]
+    graft = s.inspect_context("next").grafts[0].text
+    assert "one" in graft and "two" in graft
 
 
 def test_bad_node_ref(repo: Path) -> None:

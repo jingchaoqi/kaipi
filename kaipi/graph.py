@@ -100,6 +100,11 @@ def is_exploration(state: State, leaf_id: str | None, *, force: bool = False) ->
     return bool(state.nodes) and (force or leaf_id != trunk(state))
 
 
+def trunk_ids(state: State) -> set[str]:
+    t = trunk(state)
+    return {n.id for n in lineage(state, t)} if t else set()
+
+
 def on_trunk(state: State, node_id: str) -> bool:
     t = trunk(state)
     return t is not None and is_ancestor(state, node_id, t)

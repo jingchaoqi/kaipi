@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
 from typing import cast
@@ -11,6 +14,7 @@ from typing import cast
 from kaipi import settings
 
 LANGUAGES = {"zh": "简体中文", "en": "English"}
+_render_language: ContextVar[str | None] = ContextVar("render_language", default=None)
 
 
 @lru_cache(maxsize=1)
@@ -41,9 +45,19 @@ def language() -> str:
     return _language(path, stat.st_mtime_ns, stat.st_ino)
 
 
+@contextmanager
+def render_batch() -> Iterator[None]:
+    """Read the language once per transcript or menu, without affecting other threads."""
+    token = _render_language.set(language())
+    try:
+        yield
+    finally:
+        _render_language.reset(token)
+
+
 def tr(message: str, **values: object) -> str:
     """Source strings are message IDs (gettext style); substitutions stay untouched."""
-    translated = messages().get(message, {}).get(language(), message)
+    translated = messages().get(message, {}).get(_render_language.get() or language(), message)
     return translated.format(**values) if values else translated
 
 

@@ -193,7 +193,102 @@ def test_independent_cursor_writes_detect_stale_grafts(tmp_path: Path) -> None:
     s.stage([ReferenceEdge(src_id=side, dst_id="")])
     with pytest.raises(core.BusyError):
         stale.save()
+    stale.close()
     assert core.Session(tmp_path).pending == s.pending
+    assert stale.resume(s.log.path.stem) and stale.pending == s.pending
+    assert not stale.resume(s.log.path.stem)
+
+
+def test_stale_client_can_reload_or_leave_without_overwriting(tmp_path: Path) -> None:
+    s = core.Session(tmp_path, new=True)
+    stale = core.Session(tmp_path)
+    s._provider = s._cheap = Echo()
+    nid, _ = core.run_input(s, "from another client")
+    before = s.log.path.read_bytes(), s.cursor_path.read_bytes()
+    with pytest.raises(core.BusyError):
+        stale.go(nid)
+    stale.close()  # the empty log this client remembers is now in use
+    assert (s.log.path.read_bytes(), s.cursor_path.read_bytes()) == before
+    assert stale.resume(s.log.path.stem) and stale.leaf == nid
+    s.rename("updated")
+    s.new()
+    assert stale.resume(s.log.path.stem) and stale.log.path == s.log.path
+
+
+@pytest.mark.parametrize("outcome", ["completed", "exploration", "retry", "cancelled"])
+def test_recover_turn_after_cursor_write_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    s = core.Session(tmp_path, new=True)
+    s._provider = s._cheap = Echo()
+    root, _ = core.run_input(s, "root")
+    side, _ = core.run_input(s, "side", explore=True)
+    s.go(root)
+    s.graft(side, "leaf", [])
+    if outcome in ("retry", "cancelled"):
+        core.run_input(s, "original")
+    before = s.cursor_path.read_bytes()
+    stop = threading.Event()
+    if outcome == "cancelled":
+        stop.set()
+    with monkeypatch.context() as m:
+        m.setattr(core, "atomic_write", Mock(side_effect=OSError("full")))
+        with pytest.raises(OSError, match="full"):
+            core.run_input(
+                s,
+                "next",
+                explore=outcome == "exploration",
+                stop=stop,
+                retry=outcome in ("retry", "cancelled"),
+            )
+    reopened = core.Session(tmp_path)
+    assert reopened.cursor_path.read_bytes() == before
+    assert (reopened.leaf, reopened.pending) == (s.leaf, s.pending)
+    assert reopened.can_retry
+    assert bool(reopened.pending) == (outcome == "cancelled")
+    reopened.go(root)
+    assert core.Session(tmp_path).leaf == root  # a later explicit move wins
+
+
+@pytest.mark.parametrize("aborted", [False, True])
+def test_discarded_nodes_are_not_navigation_or_restore_targets(
+    tmp_path: Path, aborted: bool
+) -> None:
+    s = core.Session(tmp_path, new=True)
+    root = Builder(s.log).node(None, "root")
+    s.go(root)
+    s.log.append(NodeCreated(id="dead", parent_id=root, model="fake"))
+    if aborted:
+        s.log.append(NodeAborted(id="dead", payload=[], usage=Usage()))
+    before = s.log.path.read_bytes(), s.cursor_path.read_bytes()
+    for cmd in ("/trunk pin N2", "/go N2", "/restore N2", "/archive N2"):
+        with pytest.raises(ValueError, match="N2"):
+            views.verb(s, views.parse_slash(cmd))
+    assert (s.log.path.read_bytes(), s.cursor_path.read_bytes()) == before
+    assert s.set_status(root, restore=False) == [root]
+    with pytest.raises(ValueError, match="N1"):
+        s.pin(root)
+    assert s.set_status(root, restore=True) == [root]
+    assert s.pin(root) == root
+
+
+def test_missing_tool_outputs_reject_the_whole_selection(tmp_path: Path) -> None:
+    s = core.Session(tmp_path, new=True)
+    s._provider = Echo()
+    b = Builder(s.log)
+    root = b.node(None, "root")
+    side = b.node(root, "side", tool=("t1", "echo ok", "result"))
+    s.go(root)
+    s.graft(b.node(root, "other"), "leaf", [])
+    before = s.cursor_path.read_bytes(), list(s.pending)
+    tools = ["t1", "missing"]
+    with pytest.raises(ValueError, match="missing"):
+        s.preview(side, tools)
+    with pytest.raises(ValueError, match="missing"):
+        s.graft(side, "branch", tools)
+    with pytest.raises(ValueError, match="missing"):
+        s.stage([ReferenceEdge(src_id="N2", dst_id="", include_tool_outputs=tools)])
+    assert (s.cursor_path.read_bytes(), s.pending) == before
 
 
 @pytest.mark.parametrize("reply", ["text", "tool"])

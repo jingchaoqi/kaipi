@@ -302,10 +302,10 @@ def interactive(s: core.Session) -> None:
             continue
         try:
             if line.startswith("/"):
-                previous = s.log.path
+                log_id = id(s.log)  # a reload replaces the log at the same path
                 if not slash(s, views.parse_slash(line)):
                     return
-                if s.log.path != previous:
+                if id(s.log) != log_id:
                     history.replay(s, lambda node, text: typer.echo(f"{node}> {text}"), print_hook)
             else:
                 cli_turn(s, line)
