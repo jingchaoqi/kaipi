@@ -168,9 +168,11 @@ acyclic by construction. Depth:
 `--with-tool <tool_use id>` includes specific tool outputs (a failing test log, say).
 That is the only exception to "grafts carry conclusions, not transcripts".
 
-Grafting a node that is already in the current lineage is rejected.
-Bare `/graft` opens the source picker. Invalid arguments show usage and leave
-pending grafts unchanged.
+Grafting an ancestor or an already staged source is rejected, including aliases
+of the same node. Bare `/graft` opens the source picker. `/graft N3 --remove`
+withdraws only that pending source. Invalid arguments leave the selection intact.
+For repeated sources in older cursors, the latest pending choice wins.
+Completed grafts and original requests remain frozen.
 
 ## 3. Trunk and explorations
 
@@ -369,6 +371,10 @@ A conflicting selection stays untouched. Core snapshots capture
 the log version, cursor and execution flags together; formatting and model calls run
 outside the lock. The CLI reads status figures from Core.
 
+Each session retains its own leaf and pending grafts in `.kaipi/cursor.json`.
+The active position keeps its original fields. Inactive positions are keyed by
+log filename in `others`, which defaults to empty for older cursors. Switching
+sessions restores the saved position or falls back to the live trunk.
 Cursor writes use an atomic replacement. If a command fails before replacement, its
 in-memory selection is restored; if replacement committed before an interruption, the
 committed selection is retained. Already appended events and filesystem work are not
@@ -566,9 +572,11 @@ compact result; errors remain visible, and `/inspect-context` keeps the exported
 Plain/piped commands continue to print ordinary output without alternate-screen controls.
 
 On a TTY, `/tree`, `/go` and `/graft` without arguments share one node navigator.
-Tree connectors, node numbers, questions, current position and trunk labels are the
-primary rows. Token counts, cost, graft references and question/answer previews are shown
-for the highlighted node below the tree. Only live nodes are offered for jumping;
+The tree uses iterative depth-first traversal in sibling creation order. Indentation
+is limited to four levels and shrinks in narrow terminals. Deeper rows show an
+ellipsis and, when space allows, the immediate parent. Token counts, cost, graft references and
+question/answer previews appear below the tree for the highlighted node.
+Only live nodes are offered for jumping;
 archived and aborted nodes remain visible in static `kaipi tree` output.
 Up/Down follows tree row order; Left selects the parent; Right selects the remembered
 child, otherwise a trunk child, otherwise the newest child. Navigation clamps at
@@ -584,6 +592,12 @@ bare `/go` and `/graft` print it and ask for a target.
 
 While a CLI session is open, `.kaipi/lock.json` identifies the running process.
 Other CLI processes in the same directory can still run read-only commands.
+Core also takes a non-blocking OS lock on `.kaipi/write.lock` for a workspace
+mutation or a whole turn, including the cursor save. On exit Core discards
+empty sessions under that lock, except during an update. Independent readers can
+still inspect the log. A competing writer or a client with an outdated log offset
+or session position gets `BusyError` before doing work. Reopen stale sessions
+before writing. Log appends also check the end offset under an exclusive file lock.
 
 Entering an existing CLI session (`-r`, `-c` or `/resume`) replays the stored
 root-to-cursor conversation before showing the input prompt.

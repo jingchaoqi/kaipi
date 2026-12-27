@@ -7,16 +7,17 @@ import os
 import sys
 import threading
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
-from typing import Any, Concatenate, ParamSpec, TypeVar
+from typing import Any, BinaryIO, Concatenate, ParamSpec, TypeVar
 
 from pydantic import BaseModel, Field
 
 from kaipi import agent, attachments, context, graph, guard, ledger, providers, summarize, titles
 from kaipi.compact import Window
-from kaipi.files import atomic_write
+from kaipi.files import atomic_write, lock_file
 from kaipi.i18n import tr
 from kaipi.model import (
     CompactionChanged,
@@ -93,7 +94,14 @@ def release_lock(cwd: Path) -> None:
 
 
 class BusyError(ValueError):
-    """The operation would conflict with an executing turn."""
+    """The operation would conflict with another writer or use stale state."""
+
+
+def _workspace_writer(cwd: Path) -> BinaryIO:
+    try:
+        return lock_file(kaipi_dir(cwd) / "write.lock")
+    except BlockingIOError:
+        raise BusyError(tr("工作区正在写入，请稍后重试")) from None
 
 
 @dataclass(frozen=True)
@@ -119,33 +127,45 @@ def idle_operation(
     def apply(s: Session, /, *args: P.args, **kwargs: P.kwargs) -> T:
         with s.lock:
             s.require_idle()
-            before = s.log, s.leaf, list(s.pending), s.dirty
+            s._writer = s._acquire()
+            before = s.log, s.leaf, list(s.pending), s.dirty, s._saved
             try:
                 return fn(s, *args, **kwargs)
             except BaseException as err:
                 # replace() may have committed before an interrupt reached Python.
                 try:
-                    committed = s._cursor() == Cursor(
-                        session=s.log.path.name, leaf=s.leaf, pending=s.pending
-                    )
+                    cursor = s._cursor()
                 except OSError:
                     raise err from None  # do not guess when storage cannot be read
-                if not committed:
-                    s.log, s.leaf, s.pending, s.dirty = before
+                if cursor.session == s.log.path.name and cursor.at(cursor.session) == s._position():
+                    s._saved = s._position()
+                else:
+                    s.log, s.leaf, s.pending, s.dirty, s._saved = before
                 node = s.log.state.nodes.get(s.leaf or "")
                 if node is None or node.status != "live":
                     s.leaf = graph.trunk(s.log.state)
                 raise
+            finally:
+                s._release()
 
     return apply
 
 
-class Cursor(BaseModel):
-    """`.kaipi/cursor.json`: where the user is standing. kaipi is its only writer."""
-
-    session: str = ""
+class Position(BaseModel):
     leaf: str | None = None
     pending: list[ReferenceEdge] = Field(default_factory=list)
+
+
+class Cursor(Position):
+    """Keep the active position in the original format and remember inactive sessions."""
+
+    session: str = ""
+    others: dict[str, Position] = Field(default_factory=dict)
+
+    def at(self, session: str) -> Position:
+        if session == self.session:
+            return Position(leaf=self.leaf, pending=self.pending)
+        return self.others.get(session, Position())
 
 
 class Session:
@@ -167,6 +187,7 @@ class Session:
         app_instructions = app_instructions.strip() if app_instructions is not None else None
         self.cwd = cwd
         self.lock = threading.RLock()
+        self._writer: BinaryIO | None = None
         self.stopping = threading.Event()
         self.idle = threading.Event()
         self.idle.set()
@@ -174,18 +195,17 @@ class Session:
         self.pricing = ledger.Pricing.load()
         self.cursor_path = cwd / ".kaipi" / "cursor.json"
         existing = list_sessions(cwd)
-        if new:
-            for p in existing:
-                try:
-                    if Log.open(p).empty:
-                        p.unlink()
-                except (OSError, ValueError):
-                    continue  # Only clean up known-empty sessions.
-            self.log = self._start(app_instructions or "")
+        if new or (not existing and resume is None):
+            with _workspace_writer(cwd):
+                for p in existing:
+                    try:
+                        if Log.open(p).empty:
+                            p.unlink()
+                    except (OSError, ValueError):
+                        continue  # Only clean up known-empty sessions.
+                self.log = self._start(app_instructions or "")
         elif resume is not None:
             self.log = Log.open(find_session(cwd, resume))
-        elif not existing:
-            self.log = self._start(app_instructions or "")
         else:
             cur = self._cursor()
             path = sessions_dir(cwd) / (cur.session or existing[-1].name)
@@ -208,13 +228,10 @@ class Session:
         return Cursor()
 
     def _place(self) -> None:
-        """Leaf and staged grafts for the open log: the cursor's if it points into this
-        session, otherwise the trunk leaf."""
-        cur = self._cursor()
-        mine = cur.session == self.log.path.name
-        node = self.log.state.nodes.get(cur.leaf or "") if mine else None
+        self._saved = self._cursor().at(self.log.path.name)
+        node = self.log.state.nodes.get(self._saved.leaf or "")
         self.leaf = node.id if node and node.status == "live" else graph.trunk(self.log.state)
-        self.pending = cur.pending if mine else []
+        self.pending = list({e.src_id: e for e in self._saved.pending}.values())
 
     def _switch(self, path: Path) -> None:
         """`/resume` inside a session: open another log in place."""
@@ -250,11 +267,45 @@ class Session:
         )
         return log
 
-    def save(self) -> None:
+    def _position(self) -> Position:
+        return Position(leaf=self.leaf, pending=self.pending)
+
+    def _acquire(self) -> BinaryIO:
+        """Reserve one writer across Core instances, including other processes."""
+        writer = _workspace_writer(self.cwd)
+        try:
+            if self.log.changed() or self._cursor().at(self.log.path.name) != self._saved:
+                raise BusyError(tr("会话已在其他客户端更改，请重新打开会话"))
+            return writer
+        except BaseException:
+            writer.close()
+            raise
+
+    def _release(self) -> None:
         with self.lock:
-            kaipi_dir(self.cwd)
-            cur = Cursor(session=self.log.path.name, leaf=self.leaf, pending=self.pending)
+            assert self._writer is not None
+            self._writer.close()
+            self._writer = None
+            self.idle.set()
+
+    def save(self) -> None:
+        with self.lock, nullcontext() if self._writer else self._acquire():
+            cur = self._cursor()
+            name = self.log.path.name
+            if cur.session != name and cur.session and (cur.leaf or cur.pending):
+                cur.others[cur.session] = cur.at(cur.session)
+            cur.others.pop(name, None)
+            cur.session, cur.leaf, cur.pending = name, self.leaf, self.pending
             atomic_write(self.cursor_path, cur.model_dump_json(), sync=True)
+            self._saved = self._position()
+
+    @idle_operation
+    def close(self, *, keep_empty: bool = False) -> None:
+        """Finish empty-log cleanup before another client can take over."""
+        if self.log.empty and not keep_empty:
+            self.log.path.unlink(missing_ok=True)
+        else:
+            self.save()
 
     def _build(self, model: str) -> Provider:
         from kaipi.providers import ProviderConfig, build
@@ -328,6 +379,18 @@ class Session:
         for edge in self.pending:
             context.render_graft(self.log.state if state is None else state, edge, leaf)
 
+    def _unique_sources(self, edges: list[ReferenceEdge]) -> None:
+        seen: set[str] = set()
+        for edge in edges:
+            if edge.src_id in seen:
+                raise ValueError(
+                    tr(
+                        "{node} 已在待嫁接列表中，可用 /graft {node} --remove 移除",
+                        node=self.name(edge.src_id),
+                    )
+                )
+            seen.add(edge.src_id)
+
     @idle_operation
     def go(self, ref: str) -> str:
         nid = self.resolve(ref)
@@ -355,10 +418,22 @@ class Session:
     def graft(self, ref: str, depth: Depth, tools: list[str]) -> dict[Depth, int]:
         src = self.resolve(ref)
         edge = ReferenceEdge(src_id=src, dst_id="", depth=depth, include_tool_outputs=tools)
+        self._unique_sources([*self.pending, edge])
         sizes = ledger.graft_preview(self.log.state, self.leaf, edge, self.provider.count_tokens)
         self.pending.append(edge)
         self.save()
         return sizes
+
+    @idle_operation
+    def ungraft(self, ref: str) -> str:
+        """Withdraw a pending selection. Frozen grafts belong to their original turns."""
+        src = self.resolve(ref)
+        remaining = [e for e in self.pending if e.src_id != src]
+        if len(remaining) == len(self.pending):
+            raise ValueError(tr("{node} 不在待嫁接列表中", node=self.name(src)))
+        self.pending = remaining
+        self.save()
+        return src
 
     @idle_operation
     def set_status(self, ref: str, *, restore: bool) -> list[str]:
@@ -422,6 +497,7 @@ class Session:
             edge.model_copy(update={"src_id": self.resolve(edge.src_id)}, deep=True)
             for edge in edges
         ]
+        self._unique_sources(resolved)
         for edge in resolved:
             context.render_graft(self.log.state, edge, self.leaf)
         self.pending = resolved
@@ -446,6 +522,7 @@ class Session:
     def claim(self, stop: threading.Event | None = None) -> None:
         with self.lock:
             self.require_idle()
+            self._writer = self._acquire()
             self.stopping = stop if stop is not None else threading.Event()
             self.idle.clear()
 
@@ -539,11 +616,11 @@ class Session:
             except Exception:  # noqa: BLE001 - _execute publishes failure before releasing idle
                 pass
 
-        thread = threading.Thread(target=work, daemon=True)
         try:
+            thread = threading.Thread(target=work, daemon=True)
             thread.start()
         except BaseException:
-            self.idle.set()
+            self._release()
             raise
         return thread
 
@@ -585,7 +662,7 @@ class Session:
                 raise ValueError(tr("未知的压缩操作"))
             return self.checkpoints()
         finally:
-            self.idle.set()
+            self._release()
 
     def inspect_context(self, placeholder: str) -> context.Context:
         with self.lock:
@@ -854,7 +931,7 @@ def _execute(
                     emit(finished)
             finally:
                 # A completion callback must return before a new turn or handoff can start.
-                s.idle.set()
+                s._release()
 
 
 def run_input(

@@ -322,11 +322,9 @@ def run_session(s: core.Session) -> None:
         upgrade = ready.plan
     finally:
         try:
-            s.save()
+            s.close(keep_empty=upgrade is not None)
         finally:
             core.release_lock(s.cwd)
-        if s.log.empty and upgrade is None:
-            s.log.path.unlink(missing_ok=True)
         if upgrade is None:
             clear_terminal()
             typer.echo(styled("\n  {DIM}已关闭会话{RESET}\n"))
@@ -578,10 +576,18 @@ def go(node_id: str) -> None:
 @app.command(cls=LocalizedCommand)
 def graft(
     node_id: str,
-    depth: Annotated[str, typer.Option()] = "leaf+summary",
+    depth: Annotated[str | None, typer.Option()] = None,
     with_tool: Annotated[list[str] | None, typer.Option("--with-tool")] = None,
+    remove: Annotated[bool, typer.Option("--remove")] = False,
 ) -> None:
     s = _session()
+    if remove:
+        if depth is not None or with_tool:
+            raise typer.BadParameter(tr("--remove 不能与其他嫁接选项一起使用"))
+        say(views.cmd_ungraft(s, node_id))
+        return
+    if depth is None:
+        depth = "leaf+summary"
     if depth not in ("leaf", "leaf+summary", "branch"):
         raise typer.BadParameter(tr("depth must be leaf | leaf+summary | branch"))
     say(views.cmd_graft(s, node_id, depth, with_tool or []))  # type: ignore[arg-type]

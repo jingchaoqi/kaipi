@@ -1,8 +1,32 @@
-"""Atomic replacement for small local files."""
+"""Exclusive writes and atomic replacement of local files."""
 
 import os
+import sys
 import tempfile
 from pathlib import Path
+from typing import BinaryIO
+
+
+def lock_file(path: Path) -> BinaryIO:
+    """Take a non-blocking OS lock. Closing the handle (including on crash) releases it."""
+    f = path.open("a+b")
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            try:
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            except PermissionError as err:
+                raise BlockingIOError from err
+        else:
+            import fcntl
+
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return f
+    except BaseException:
+        f.close()
+        raise
 
 
 def atomic_write(path: Path, data: str | bytes, *, sync: bool = False) -> None:

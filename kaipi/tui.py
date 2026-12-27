@@ -16,7 +16,7 @@ import time
 from collections.abc import Callable, Iterable
 from copy import copy
 from dataclasses import dataclass
-from functools import partial
+from functools import lru_cache, partial
 from io import StringIO
 from pathlib import Path
 from queue import Empty, SimpleQueue
@@ -160,12 +160,20 @@ def command_summary(command: str) -> str:
 
 def pick_node(s: core.Session, *, graft: bool = False) -> str | None:
     """Browse live nodes for /tree, /go and /graft. Only Enter commits a choice."""
-    rows = views.tree_rows(s, compact=True, live_only=True)
-    if not rows:
+
+    @lru_cache(maxsize=1)
+    def rows(width: int) -> list[tuple[str, str]]:
+        tree = views.tree_rows(s, compact=True, live_only=True, width=width)
+        return [(nid, short_line(views.plain(line), width, collapse=False)) for nid, line in tree]
+
+    def visible_rows() -> list[tuple[str, str]]:
+        return rows(max(1, get_app_session().output.get_size().columns - 3))
+
+    ids = [nid for nid, _ in visible_rows()]
+    if not ids:
         print(tr("还没有可选择的节点"))
         return None
     st = s.log.state
-    ids = [nid for nid, _ in rows]
     index = ids.index(s.leaf) if s.leaf in ids else len(ids) - 1
     blocked: set[str] = set()
     if graft:
@@ -190,7 +198,7 @@ def pick_node(s: core.Session, *, graft: bool = False) -> str | None:
     def vertical(event: Any) -> None:
         nonlocal index
         step = -1 if event.key_sequence[-1].key == "up" else 1
-        index = max(0, min(len(rows) - 1, index + step))
+        index = max(0, min(len(ids) - 1, index + step))
 
     @kb.add("left")
     def parent(event: Any) -> None:
@@ -222,16 +230,10 @@ def pick_node(s: core.Session, *, graft: bool = False) -> str | None:
         event.app.exit(result=None)
 
     def content() -> FormattedText:
-        width = max(1, get_app().output.get_size().columns - 1)
         fragments = []
-        for i, (_, line) in enumerate(rows):
-            text = short_line(
-                "".join(t for _, t, *_ in to_formatted_text(ANSI(line))),
-                max(1, width - 2),
-                collapse=False,
-            )
+        for i, (_, text) in enumerate(visible_rows()):
             fragments.append(("", (menus.MARK + " " if i == index else "  ") + text))
-            if i < len(rows) - 1:
+            if i < len(ids) - 1:
                 fragments.append(("", "\n"))
         return FormattedText(fragments)
 

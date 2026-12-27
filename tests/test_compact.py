@@ -361,7 +361,7 @@ def test_stop_before_manual_summary_and_busy_guard(session: core.Session) -> Non
         with pytest.raises(core.BusyError):
             session.compact()
     finally:
-        session.idle.set()
+        session._release()
 
 
 def test_unsigned_tool_step_can_compact_without_touching_the_turn(

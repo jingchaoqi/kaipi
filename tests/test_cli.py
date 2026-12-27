@@ -97,6 +97,8 @@ def test_cli_end_to_end(repo: Path) -> None:
         "N2 --depth bad",
         "N2 --unknown",
         "N2 --depth leaf --depth branch",
+        "N2 --remove --depth leaf",
+        "N2 --with-tool t1 --remove",
         "N2 extra",
     ],
 )
@@ -310,6 +312,26 @@ def test_navigator_filters_archived_nodes_but_static_tree_keeps_them(repo: Path)
     live = [s.name(nid) for nid, _ in views.tree_rows(s, compact=True, live_only=True)]
     assert live == ["N1", "N3"]
     assert "N2" in "\n".join(views.cmd_tree(s))
+
+
+@pytest.mark.parametrize("length", [40, 1100])
+def test_deep_tree_keeps_node_numbers_and_questions(repo: Path, length: int) -> None:
+    from kaipi import tui
+
+    s = core.Session(repo)
+    first = Builder(s.log).node(None, "问题")
+    nodes = s.log.state.nodes
+    s.leaf = first
+    for i in range(2, length + 1):
+        nid = f"node{i}"
+        nodes[nid] = nodes[first].model_copy(update={"id": nid, "parent_id": s.leaf, "seq": i})
+        s.leaf = nid
+    for compact, width in [(True, 37), (True, 77), (False, 77)]:
+        rows = views.tree_rows(s, compact=compact, live_only=compact, width=width)
+        assert [nid for nid, _ in rows] == list(nodes)
+        for i, (_, row) in enumerate(rows, 1):
+            shown = tui.short_line(views.plain(row), width, collapse=False)
+            assert f"N{i}" in shown and "问题" in shown
 
 
 def test_stale_pin_still_protects_the_trunk(repo: Path) -> None:
@@ -1632,6 +1654,23 @@ def test_exit_clears_terminal_and_shows_local_summary(
     assert not (repo / ".kaipi" / "lock.json").exists()
 
 
+def test_empty_session_cleanup_precedes_handoff(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = core.Session(repo)
+    release = core.release_lock
+
+    def handoff(cwd: Path) -> None:
+        release(cwd)
+        other = core.Session(cwd)
+        other.go(Builder(other.log).node(None, "next client"))
+
+    monkeypatch.setattr(cli, "interactive", lambda _: None)
+    monkeypatch.setattr(core, "release_lock", handoff)
+    cli.run_session(session)
+    assert core.Session(repo).leaf is not None
+
+
 def test_plain_ctrl_c_confirmation_and_resume_hint(
     repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1683,3 +1722,24 @@ def test_graft_plain_prompt(repo: Path) -> None:
     assert result.exit_code == 0
     s = core.Session(repo)
     assert s.name(s.leaf) == "N1" and s.name(s.pending[0].src_id) == "N2"
+
+
+def test_graft_deduplicates_aliases_and_allows_removal(repo: Path) -> None:
+    s = core.Session(repo)
+    b = Builder(s.log)
+    root = b.node(None, "root")
+    first, second = b.node(root, "one"), b.node(root, "two")
+    s.go(root)
+    views.verb(s, views.parse_slash("/graft N2 --depth leaf"))
+    views.verb(s, views.parse_slash("/graft N3"))
+    before = s.cursor_path.read_bytes()
+    with pytest.raises(ValueError, match="N2"):
+        views.verb(s, views.parse_slash("/graft 2"))
+    result = CliRunner().invoke(cli.app, ["graft", "N2", "--remove", "--depth", "leaf"])
+    assert result.exit_code != 0 and "--remove" in result.output
+    assert s.cursor_path.read_bytes() == before
+    assert [g.src_id for g in s.inspect_context("next").grafts] == [first, second]
+    views.verb(s, views.parse_slash("/graft N2 --remove"))
+    assert [e.src_id for e in core.Session(repo).pending] == [second]
+    assert CliRunner().invoke(cli.app, ["graft", "N3", "--remove"]).exit_code == 0
+    assert not core.Session(repo).pending

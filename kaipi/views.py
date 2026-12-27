@@ -12,7 +12,7 @@ from kaipi import context, core, graph, ledger, settings, update
 from kaipi.core import Session, session_title
 from kaipi.display import BOLD, DIM, GREEN, RED, RESET, columns, styled
 from kaipi.i18n import tr
-from kaipi.model import Depth, blocks, text_of
+from kaipi.model import Depth, Node, blocks, text_of
 from kaipi.store import Log, list_sessions
 
 PLACEHOLDER = "「您即将输入的下一句」"
@@ -144,7 +144,7 @@ COMMANDS = {
     ),
     "graft": Command(
         "[节点id] [--depth leaf|leaf+summary|branch] [--with-tool <id>...]",
-        "选择节点，把结论嫁接到下一条消息",
+        "将节点结论带入下一轮，用 --remove 取消待嫁接",
         "picker",
         target="node",
         requires_empty_queue=True,
@@ -249,7 +249,7 @@ def delta_line(before: int, after: int) -> str:
 
 
 def tree_rows(
-    s: Session, *, compact: bool = False, live_only: bool = False
+    s: Session, *, compact: bool = False, live_only: bool = False, width: int = 80
 ) -> list[tuple[str, str]]:
     """Tree order and connectors shared by static output and interactive navigation."""
     st = s.log.state
@@ -257,30 +257,39 @@ def tree_rows(
     trunk_ids = {n.id for n in graph.lineage(st, trunk)} if trunk else set()
     out: list[tuple[str, str]] = []
 
-    def walk(parent: str | None, prefix: str) -> None:
-        children = graph.children(st, parent, live_only=live_only)
-        for i, n in enumerate(children):
-            last = i == len(children) - 1
-            branch = "└─ " if last else "├─ "
-            status = {
-                "archived": tr(" [已归档]"),
-                "tombstone": tr(" [未完成]"),
-                "aborted": styled(" {RED}[已废弃 · 不进上下文]{RESET}"),
-            }.get(n.status, "")
-            tags = (tr(" · 当前") if n.id == s.leaf else "") + (
-                tr(" · 主线") if n.id in trunk_ids else ""
-            )
-            label = " ".join(context.user_input(n).split())[:64]
-            line = f"{prefix}{branch}{s.name(n.id)}{tags}  {label}{status}"
-            if not compact:
-                own = ledger.fmt(ledger.own_tokens(st, n.id))
-                cost = s.pricing.price(n.model).cost(n.usage)
-                graft = f"  ⟵{','.join(s.name(g.src_id) for g in n.grafts)}" if n.grafts else ""
-                line += f" {DIM}{own} tokens ${cost:.4f}{graft}{RESET}"
-            out.append((n.id, line if n.status == "live" else f"{DIM}{line}{RESET}"))
-            walk(n.id, prefix + ("   " if last else "│  "))
-
-    walk(None, "")
+    children: dict[str | None, list[Node]] = {}
+    for node in st.nodes.values():
+        if not live_only or node.status == "live":
+            children.setdefault(node.parent_id, []).append(node)
+    labels = {nid: f"N{i}" for i, nid in enumerate(st.nodes, 1)}
+    statuses = {
+        "archived": tr(" [已归档]"),
+        "tombstone": tr(" [未完成]"),
+        "aborted": styled(" {RED}[已废弃 · 不进上下文]{RESET}"),
+    }
+    # Reserve space for the node number, current/trunk labels and the first words.
+    indent_limit = max(2, min(12, width - 34))
+    stack = [(n, "") for n in reversed(children.get(None, []))]
+    while stack:
+        n, indent = stack.pop()
+        last = n is children[n.parent_id][-1]
+        branch = "└─ " if last else "├─ "
+        tags = (tr(" · 当前") if n.id == s.leaf else "") + (
+            tr(" · 主线") if n.id in trunk_ids else ""
+        )
+        label = " ".join(context.user_input(n).split())[:64]
+        line = f"{indent}{branch}{labels[n.id]}{tags}  {label}{statuses.get(n.status, '')}"
+        if not compact:
+            own = ledger.fmt(ledger.own_tokens(st, n.id))
+            cost = s.pricing.price(n.model).cost(n.usage)
+            graft = f"  ⟵{','.join(s.name(g.src_id) for g in n.grafts)}" if n.grafts else ""
+            line += f" {DIM}{own} tokens ${cost:.4f}{graft}{RESET}"
+        out.append((n.id, line if n.status == "live" else f"{DIM}{line}{RESET}"))
+        prefix = indent + ("   " if last else "│  ")
+        if len(prefix) > indent_limit:
+            parent = f"… {labels[n.id]} "
+            prefix = (parent if len(parent) <= indent_limit else "… ").rjust(indent_limit)
+        stack.extend((child, prefix) for child in reversed(children.get(n.id, [])))
     return out
 
 
@@ -370,6 +379,10 @@ def cmd_graft(s: Session, ref: str, depth: Depth, with_tool: list[str]) -> list[
     if with_tool:
         out.append(tr("including tool outputs: {v0}", v0=", ".join(with_tool)))
     return out
+
+
+def cmd_ungraft(s: Session, ref: str) -> list[str]:
+    return [tr("已从待嫁接列表移除 {node}", node=s.name(s.ungraft(ref)))]
 
 
 def cmd_archive(s: Session, ref: str) -> list[str]:
@@ -668,6 +681,8 @@ def verb(s: Session, cmd: Slash, *, tui: bool = False) -> list[str] | None:
             ref, *options = args
             if ref.startswith("-"):
                 raise _node_usage(name)
+            if options == ["--remove"]:
+                return cmd_ungraft(s, ref)
             depth: Depth | None = None
             tools: list[str] = []
             while options:

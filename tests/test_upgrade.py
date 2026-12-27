@@ -78,6 +78,10 @@ def test_recover_interrupted_append(tmp_path: Path, cut: int) -> None:
     reopened = Log(path)
     assert reopened.state.name == "new"
     assert [e.seq for e in reopened.events] == ([0, 1, 2] if cut == 1 else [0, 1])
+    restored.append(SessionRenamed(name="next"))
+    with pytest.raises(OSError):
+        reopened.append(SessionRenamed(name="stale"))
+    assert Log(path).state.name == "next"
 
 
 @pytest.mark.parametrize(

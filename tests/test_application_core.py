@@ -78,7 +78,91 @@ def test_core_and_cli_apply_the_same_operations(
         s.new()
         s.resume(previous.stem)
         assert s.log.path == previous and previous.read_bytes() == before
+        assert s.leaf == root and s.pending == restored.pending
     assert results[0] == results[1]
+
+
+def test_each_session_keeps_its_own_cursor_and_grafts(tmp_path: Path) -> None:
+    a = core.Session(tmp_path, new=True)
+    b = Builder(a.log)
+    root = b.node(None, "root")
+    main, side = b.node(root, "main"), b.node(root, "explore")
+    a.pin(main)
+    a.go(side)
+    a.stage([ReferenceEdge(src_id=main, dst_id="", depth="branch")])
+    first = a.log.path
+    # The v0.5.0 cursor stored one position and allowed duplicate sources.
+    old = ReferenceEdge(src_id=main, dst_id="")
+    a.cursor_path.write_text(
+        core.Cursor(session=first.name, leaf=side, pending=[old, *a.pending]).model_dump_json(
+            exclude_unset=True
+        )
+    )
+    other = core.Session(tmp_path, new=True)
+    second = other.log.path
+    root2 = Builder(other.log).node(None, "another session")
+    other.go(root2)
+    other.resume(first.stem)
+    assert other.leaf == side and other.pending == a.pending
+    assert other.inspect_context("next") == a.inspect_context("next")
+    other.resume(second.stem)
+    assert other.leaf == root2 and not other.pending
+    reopened = core.Session(tmp_path, resume=first.stem)
+    assert reopened.leaf == side and reopened.pending == a.pending
+
+
+def test_independent_writers_cannot_append_from_stale_state(tmp_path: Path) -> None:
+    a = core.Session(tmp_path, new=True)
+    b = core.Session(tmp_path)
+    a.rename("first")
+    before = a.log.path.read_bytes()
+    with pytest.raises(core.BusyError):
+        b.rename("stale")
+    assert a.log.path.read_bytes() == before
+    fresh = core.Session(tmp_path)
+    fresh.rename("second")
+    assert [ev.seq for ev in Log(a.log.path).events] == [0, 1, 2]
+
+
+def test_process_exit_releases_workspace_writer(tmp_path: Path) -> None:
+    s = core.Session(tmp_path, new=True)
+    script = """
+from pathlib import Path
+from kaipi.core import Session
+s = Session(Path.cwd())
+s.claim()
+print("locked", flush=True)
+input()
+"""
+    with subprocess.Popen(
+        [sys.executable, "-c", script],
+        cwd=tmp_path,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    ) as child:
+        try:
+            assert child.stdout and child.stdout.readline() == b"locked\n"
+            with pytest.raises(core.BusyError):
+                s.rename("conflict")
+            with pytest.raises(core.BusyError):
+                core.Session(tmp_path, new=True)  # must not clean up the writer's empty log
+        finally:
+            child.kill()
+    s.rename("recovered")
+    assert core.Session(tmp_path).log.state.name == "recovered"
+
+
+def test_independent_cursor_writes_detect_stale_grafts(tmp_path: Path) -> None:
+    s = core.Session(tmp_path, new=True)
+    b = Builder(s.log)
+    root = b.node(None, "root")
+    side = b.node(root, "side")
+    s.go(root)
+    stale = core.Session(tmp_path)
+    s.stage([ReferenceEdge(src_id=side, dst_id="")])
+    with pytest.raises(core.BusyError):
+        stale.save()
+    assert core.Session(tmp_path).pending == s.pending
 
 
 @pytest.mark.parametrize("reply", ["text", "tool"])
@@ -137,6 +221,11 @@ def test_core_owns_busy_stop_and_persistence(tmp_path: Path, reply: str) -> None
         ):
             with pytest.raises(core.BusyError):
                 action()
+        other = core.Session(tmp_path, resume=s.log.path.stem)
+        with pytest.raises(core.BusyError):
+            other.rename("racing client")
+        with pytest.raises(core.BusyError):
+            other.start("racing turn", events.append)
         assert before == (s.log.path.read_bytes(), s.cursor_path.read_bytes())
         s.stop()
     finally:
@@ -261,6 +350,9 @@ def test_staged_aliases_survive_reload_and_export(tmp_path: Path) -> None:
     assert restored.pending[0].src_id == side
     assert restored.inspect_context("next") == s.inspect_context("next")
     assert "side" in restored.export_context("next").read_text()
+    with pytest.raises(ValueError, match="N2"):
+        restored.stage([edge, ReferenceEdge(src_id=side, dst_id="")])
+    assert restored.cursor_path.read_bytes() == saved
 
 
 def test_cursor_operations_save_once_and_queries_do_not(

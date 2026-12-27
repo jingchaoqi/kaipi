@@ -75,7 +75,8 @@ def fork_point(state: State, leaf_id: str) -> str | None:
 
 
 def live_leaves(state: State) -> list[Node]:
-    return [n for n in state.nodes.values() if n.status == "live" and not children(state, n.id)]
+    parents = {n.parent_id for n in state.nodes.values() if n.status == "live"}
+    return [n for n in state.nodes.values() if n.status == "live" and n.id not in parents]
 
 
 def depth(state: State, node_id: str) -> int:
