@@ -43,6 +43,14 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
+@pytest.fixture
+def distinct_node_suffixes(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Random six-character suffixes can be parsed as node numbers (346894 or N12345).
+    ids = iter(("node-ROOT01", "node-MAIN02", "node-SIDE03", "node-JOIN04"))
+    monkeypatch.setattr("kaipi.agent.new_id", ids.__next__)
+
+
+@pytest.mark.usefixtures("distinct_node_suffixes")
 def test_cli_end_to_end(repo: Path) -> None:
     r = CliRunner()
     out = r.invoke(cli.app, ["-c"], input="first task\n/tree\n/quit\n")
@@ -1118,6 +1126,7 @@ def test_every_kaipi_is_a_fresh_conversation_unless_resumed(repo: Path) -> None:
     assert "这个目录里的会话" in out.output and "接上" in out.output
 
 
+@pytest.mark.usefixtures("distinct_node_suffixes")
 def test_nodes_are_shown_and_addressed_by_number(repo: Path) -> None:
     """N1, N2, ... in creation order is what the tree shows and what commands take; the
     internal id still resolves by prefix or suffix."""
